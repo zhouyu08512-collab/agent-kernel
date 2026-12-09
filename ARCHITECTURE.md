@@ -155,6 +155,7 @@ flowchart TD
      - **无感平滑升级协议（`REQ-010`）**：Expand-Only 数据库迁移、升级前自动 `.bak` 备份、配置文件热同步，保障进行中的老项目零破坏升级；
      - **实时过程透明化 + 即时前端/设计稿预览 + 双向协同（`REQ-009`, `REQ-013`）**：实时事件流、`agent-kernel watch`、零依赖本地控制台 `agent-kernel ui`，每轮自动产出 Round Digest 与前端/设计图直达预览链接，支持 `pause` / `inject-note` / `accept-current`；
      - **边际收敛控制器（`REQ-014`）**：`P0 / P1 / P2` 审查分级与收益递减停手刹车，把“够好了就签收”的决定权还给人类；
+     - **渐进锁定漏斗与分阶段预算闸门（`REQ-020`, `REQ-021`, `REQ-022`）**：强制按照 `L0 IntentLock (<2%) → L1 VisualLock (<8%，A/B 真机截图反复校对) → L2 SkeletonLock (<25%，真运行垂直切片优先) → L3 全量并发 + Visual Regression / Anti-Mock 棘轮` 逐步收敛，配合参考图锚点与多模态真机视觉验收（前 50% 产品对齐度不达标总分封顶 `<= 0.50`），在结构上杜绝“高分自嗨与盲跑烧额度”；
      - **后台静默飞行黑匣子（`REQ-008`, `REQ-011`）**：`< 20 KB` 脱敏 `flight-<task_id>.json`、`bundle-report` 一键打包、以及失败必导出 `HANDOFF.md` / `AUDIT_REPORT.md` / `ak/<task_id>-wip`。
 3. **阶段 C（v0.6 → v1.0+ — 面向未来 50 年的开放标准与复利进化基础设施）**
    * **v0.6 复利进化闭环**：实时共享契约黑板（`REQ-015` `--contract-first` 事前消除跨切片漂移）、可插拔 0-Token **Verifier Packs**（`REQ-016` 把社区高频 Bug 沉淀成永久机器免疫规则），以及社区黑匣子聚类 + 自托管进化流水线（`evolve analyze` → Red-Green 回归锁死 → 防退化基准门禁）；
