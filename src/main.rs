@@ -1,0 +1,1990 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use clap::{Parser, Subcommand};
+use tokio::process::Command;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use agent_kernel::cloud_bridge::CloudContextPacker;
+use agent_kernel::domain::{
+    ApprovalKind, ApprovalRecord, CandidateArtifact, EffectIntent, EffectState, KernelError,
+    Result, SourcedClaim, TaskStage, VerificationMode,
+};
+use agent_kernel::effect_broker::{
+    BrokerCredentials, CrashFaultHook, EffectBroker, ExternalTarget, RemoteStatus,
+};
+use agent_kernel::fact_bus::{FactBus, FactEvent};
+use agent_kernel::git_workspace::GitWorkspaceManager;
+use agent_kernel::quota::{QuotaLedger, SlotClass};
+use agent_kernel::router::{
+    CapabilityRouter, FailoverExecutor, FailoverMode, ProvidersConfig, RoutingRequest,
+};
+use agent_kernel::scaffold::{export_markdown_reports, scaffold_project};
+use agent_kernel::scheduler::SwarmScheduler;
+use agent_kernel::setup::{
+    detect_default_test_cmd, resolve_runtime_assets, resolve_slot_adapter_paths, run_setup,
+};
+use agent_kernel::store::sqlite::SqliteStore;
+use agent_kernel::store::KernelStore;
+use agent_kernel::swarm_runner::{load_swarm_plan, RoutedSwarmWorker};
+use agent_kernel::verifier::{AntiGamingConfig, IndependentVerifier, OracleSpec};
+use agent_kernel::worker::{
+    compose_repo_context, AgentWorker, SubtaskKind, SubtaskSpec, WorkerContext, WorkerOutput,
+};
+
+#[derive(Parser)]
+#[command(
+    name = "agent-kernel",
+    about = "Zero-ceiling Critical-Path Swarm microkernel"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Initialize a SQLite database with the kernel schema
+    Init {
+        #[arg(long, default_value = "sqlite://agent_kernel.db")]
+        db: String,
+    },
+    /// Show task status from the store
+    Status {
+        #[arg(long, default_value = "sqlite://agent_kernel.db")]
+        db: String,
+        #[arg(long)]
+        task_id: String,
+    },
+    /// Print the full HandoffBundle JSON for Agent B takeover
+    Handoff {
+        #[arg(long, default_value = "sqlite://agent_kernel.db")]
+        db: String,
+        #[arg(long)]
+        task_id: String,
+    },
+    /// Show live multi-provider, multi-account slot snapshots and quota headroom
+    Quota {
+        #[arg(long, default_value = "sqlite://agent_kernel.db")]
+        db: String,
+    },
+    /// Scaffold the minimal Two-Tier .md standard (AGENTS.md, docs/repository-map.md, contracts/, roles/)
+    InitProject {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Render deterministic HANDOFF.md and AUDIT_REPORT.md from DB truth
+    ExportReport {
+        #[arg(long, default_value = "sqlite://agent_kernel.db")]
+        db: String,
+        #[arg(long)]
+        task_id: String,
+        #[arg(long, default_value = "impl")]
+        subtask_id: String,
+        #[arg(long, default_value = ".agent-kernel/reports")]
+        out: PathBuf,
+    },
+    /// Detect locally installed CLIs (agy, codex, gemini, claude, git) and cloud API env presence
+    Detect,
+    /// Initialize portable global config, adapters, and policies in ~/.config/agent-kernel
+    Setup {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Run a real live linkage test against a configured slot (default: codex-local) in an isolated temp repo
+    SmokeLive {
+        #[arg(long, default_value = "codex-local")]
+        slot: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Run a persistent multi-platform workflow (Implement -> Independent Test -> Semantic Review -> Delivery Branch)
+    RunLive {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, default_value = "codex-local")]
+        impl_slot: String,
+        #[arg(long, default_value = "antigravity-local")]
+        review_slot: String,
+        #[arg(long)]
+        test_cmd: Option<String>,
+        #[arg(long)]
+        scope: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        land_main: bool,
+    },
+    /// Run a zero-ceiling parallel DAG swarm across all healthy slots (Investigate + Parallel Slices -> Combiner -> Independent Verifier -> Semantic Review)
+    RunSwarm {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long)]
+        goal: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        #[arg(long = "slice")]
+        slices: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        no_investigate: bool,
+        #[arg(long, default_value_t = false)]
+        include_ambiguity: bool,
+        #[arg(long)]
+        impl_slot: Option<String>,
+        #[arg(long)]
+        review_slot: Option<String>,
+        #[arg(long)]
+        test_cmd: Option<String>,
+        #[arg(long)]
+        scope: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        land_main: bool,
+    },
+    /// Run a complete end-to-end demo (parallel swarm, FactBus pruning, Agent A->B handoff, fault injection)
+    Demo,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Init { db } => {
+            let store = SqliteStore::connect(&db).await?;
+            store.migrate().await?;
+            println!("Initialized store at {db}");
+        }
+        Commands::Status { db, task_id } => {
+            let store = SqliteStore::connect(&db).await?;
+            let task = store.get_task(&task_id).await?;
+            println!("{}", serde_json::to_string_pretty(&task)?);
+        }
+        Commands::Handoff { db, task_id } => {
+            let store = SqliteStore::connect(&db).await?;
+            let bundle = store.build_handoff_bundle(&task_id).await?;
+            println!("{}", serde_json::to_string_pretty(&bundle)?);
+        }
+        Commands::Quota { db } => {
+            let store = SqliteStore::connect(&db).await?;
+            let snapshots = store.list_slot_snapshots().await?;
+            println!("{}", serde_json::to_string_pretty(&snapshots)?);
+        }
+        Commands::InitProject { repo, force } => {
+            let written = scaffold_project(&repo, force)?;
+            if written.is_empty() {
+                println!(
+                    "All standard .md files already exist in {} (pass --force to overwrite)",
+                    repo.display()
+                );
+            } else {
+                for p in written {
+                    println!("Created {}", p.display());
+                }
+            }
+        }
+        Commands::ExportReport {
+            db,
+            task_id,
+            subtask_id,
+            out,
+        } => {
+            let store = SqliteStore::connect(&db).await?;
+            let bundle = store.build_handoff_bundle(&task_id).await?;
+            let audits = store.list_handoff_audits(&task_id, &subtask_id).await?;
+            let (handoff_p, audit_p) = export_markdown_reports(&bundle, &audits, &out)?;
+            println!(
+                "Exported:\n  {}\n  {}",
+                handoff_p.display(),
+                audit_p.display()
+            );
+        }
+        Commands::Detect => detect_environment().await,
+        Commands::Setup { dir, force } => {
+            let report = run_setup(dir, force)?;
+            println!("Setup home       : {}", report.home_dir.display());
+            println!("Providers config : {}", report.providers_path.display());
+            println!("Detected slots   : {:?}", report.detected_slots);
+            if report.gemini_cli_detected
+                && !report.detected_slots.iter().any(|s| s == "gemini-cloud")
+            {
+                println!(
+                    "Gemini CLI note  : `gemini` CLI detected; export GEMINI_API_KEY=... or configure ~/.gemini/settings.json to enable Gemini slots"
+                );
+            }
+            if report.written_files.is_empty() {
+                println!("All setup assets already exist (pass --force to overwrite).");
+            } else {
+                println!("Written files    : {}", report.written_files.len());
+                for p in report.written_files {
+                    println!("  - {}", p.display());
+                }
+            }
+        }
+        Commands::SmokeLive { slot, config } => run_smoke_live(&slot, config.as_deref()).await?,
+        Commands::RunLive {
+            repo,
+            goal,
+            config,
+            impl_slot,
+            review_slot,
+            test_cmd,
+            scope,
+            land_main,
+        } => {
+            run_live_multi_platform(
+                repo,
+                goal,
+                config,
+                impl_slot,
+                review_slot,
+                test_cmd,
+                scope,
+                land_main,
+            )
+            .await?;
+        }
+        Commands::RunSwarm {
+            repo,
+            goal,
+            config,
+            plan,
+            slices,
+            no_investigate,
+            include_ambiguity,
+            impl_slot,
+            review_slot,
+            test_cmd,
+            scope,
+            land_main,
+        } => {
+            run_swarm_live(
+                repo,
+                goal,
+                config,
+                plan,
+                slices,
+                no_investigate,
+                include_ambiguity,
+                impl_slot,
+                review_slot,
+                test_cmd,
+                scope,
+                land_main,
+            )
+            .await?;
+        }
+        Commands::Demo => run_demo().await?,
+    }
+    Ok(())
+}
+
+struct DemoSwarmWorker;
+
+#[async_trait]
+impl AgentWorker for DemoSwarmWorker {
+    fn worker_id(&self) -> &str {
+        "demo-agent-a"
+    }
+
+    async fn execute(&self, ctx: WorkerContext, cancel: CancellationToken) -> Result<WorkerOutput> {
+        match ctx.subtask.id.as_str() {
+            "investigate-filter" => {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let claim = SourcedClaim {
+                    id: "claim-1".into(),
+                    claim: "filter state is held in query_params.filter".into(),
+                    source_ref: "src/export.py".into(),
+                    applicable_sha: ctx.handoff.task.base_sha.clone(),
+                    repro_cmd: Some("python3 -m unittest".into()),
+                    refuted_by: None,
+                };
+                ctx.fact_bus
+                    .publish(FactEvent::DiscoveryPublished {
+                        subtask_id: ctx.subtask.id.clone(),
+                        claim: claim.clone(),
+                        timestamp: Utc::now(),
+                    })
+                    .await;
+                Ok(WorkerOutput {
+                    summary: "Located filter state".into(),
+                    candidate_sha: None,
+                    claims: vec![claim],
+                    proposed_subtasks: vec![],
+                })
+            }
+            "hyp-1-falsy" => {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                ctx.fact_bus
+                    .publish(FactEvent::HypothesisFalsified {
+                        hypothesis_id: "hyp-2".into(),
+                        subtask_id: ctx.subtask.id.clone(),
+                        evidence_summary: "page_size cap is not the root cause".into(),
+                        timestamp: Utc::now(),
+                    })
+                    .await;
+                Ok(WorkerOutput {
+                    summary: "Falsified hyp-2".into(),
+                    ..Default::default()
+                })
+            }
+            "hyp-2-slow" => {
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        Err(KernelError::WorkerError("preempted".into()))
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                        Ok(WorkerOutput::default())
+                    }
+                }
+            }
+            "impl-export" => {
+                let wt = ctx.worktree_path.as_ref().expect("worktree");
+                tokio::fs::write(wt.join("export.txt"), "export=all_filtered_rows\n")
+                    .await
+                    .map_err(|e| KernelError::WorkerError(e.to_string()))?;
+                let sha =
+                    GitWorkspaceManager::commit_all(wt, "agent-a: initial export fix").await?;
+                Ok(WorkerOutput {
+                    summary: "Agent A committed initial candidate".into(),
+                    candidate_sha: Some(sha),
+                    claims: vec![SourcedClaim {
+                        id: "claim-a".into(),
+                        claim: "Implemented filtered export in export.txt".into(),
+                        source_ref: "export.txt".into(),
+                        applicable_sha: ctx.handoff.task.base_sha.clone(),
+                        repro_cmd: Some("grep -q all_filtered_rows export.txt".into()),
+                        refuted_by: None,
+                    }],
+                    proposed_subtasks: vec![],
+                })
+            }
+            _ => Ok(WorkerOutput::default()),
+        }
+    }
+}
+
+struct DemoTarget {
+    executed: Mutex<HashMap<String, serde_json::Value>>,
+    exec_count: Mutex<usize>,
+}
+
+#[async_trait]
+impl ExternalTarget for DemoTarget {
+    async fn query_status(
+        &self,
+        _creds: &BrokerCredentials,
+        idempotency_key: &str,
+    ) -> Result<RemoteStatus> {
+        let guard = self.executed.lock().await;
+        match guard.get(idempotency_key) {
+            Some(r) => Ok(RemoteStatus::Executed(r.clone())),
+            None => Ok(RemoteStatus::NotFound),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _creds: &BrokerCredentials,
+        intent: &EffectIntent,
+    ) -> Result<serde_json::Value> {
+        let mut count = self.exec_count.lock().await;
+        *count += 1;
+        let receipt = serde_json::json!({
+            "deployment_id": format!("dep-{}", *count),
+            "target_sha": intent.target_sha,
+        });
+        self.executed
+            .lock()
+            .await
+            .insert(intent.idempotency_key.clone(), receipt.clone());
+        Ok(receipt)
+    }
+}
+
+struct DemoCrashBeforeReceipt;
+
+#[async_trait]
+impl CrashFaultHook for DemoCrashBeforeReceipt {
+    async fn after_remote_before_receipt(&self, _intent: &EffectIntent) -> Result<()> {
+        Err(KernelError::EffectError(
+            "SIMULATED_CRASH: process died before persisting receipt".into(),
+        ))
+    }
+}
+
+async fn resolve_cli_path(bin: &str, fallbacks: &[String]) -> Option<String> {
+    if let Ok(out) = Command::new("which").arg(bin).output().await {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    for cand in fallbacks {
+        if std::path::Path::new(cand).is_file() {
+            return Some(cand.clone());
+        }
+    }
+    None
+}
+
+async fn detect_environment() {
+    let home = std::env::var("HOME").unwrap_or_default();
+    println!("=== Local Agent CLI Detection ===");
+    let checks: [(&str, Vec<String>); 5] = [
+        ("git", vec!["/opt/homebrew/bin/git".into()]),
+        ("agy", vec![format!("{home}/.local/bin/agy")]),
+        ("gemini", vec!["/opt/homebrew/bin/gemini".into()]),
+        (
+            "codex",
+            vec!["/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex".into()],
+        ),
+        ("claude", vec![format!("{home}/.local/bin/claude")]),
+    ];
+    for (bin, fallbacks) in checks {
+        match resolve_cli_path(bin, &fallbacks).await {
+            Some(path) => println!("  [OK] {bin:<8} -> {path}"),
+            None => println!("  [--] {bin:<8} -> not found in PATH or known macOS paths"),
+        }
+    }
+    println!("=== Local Auth Profile Directories (contents not read) ===");
+    for dir in [
+        format!("{home}/.codex"),
+        format!("{home}/.gemini/antigravity"),
+        format!("{home}/.gemini"),
+    ] {
+        let exists = std::path::Path::new(&dir).is_dir();
+        println!("  [{}] {dir}", if exists { "PRESENT" } else { "MISSING" });
+    }
+    println!("=== Cloud API Key Presence (values hidden) ===");
+    for env_key in [
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "XAI_API_KEY",
+    ] {
+        let present = std::env::var(env_key)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        println!("  [{}] {env_key}", if present { "SET" } else { "UNSET" });
+    }
+}
+
+async fn run_demo() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let repo_path = temp.path().join("repo");
+    let wt_root = temp.path().join("worktrees");
+    let db_file = temp.path().join("kernel.db");
+    tokio::fs::create_dir_all(&repo_path).await?;
+
+    // Init git repo
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.name", "Kernel Demo"],
+        vec!["config", "user.email", "demo@kernel.local"],
+    ] {
+        Command::new("git")
+            .args(&args)
+            .current_dir(&repo_path)
+            .output()
+            .await?;
+    }
+    tokio::fs::write(repo_path.join("export.txt"), "export=current_page_only\n").await?;
+    tokio::fs::write(repo_path.join("README.md"), "# Demo App\n").await?;
+    let base_sha = GitWorkspaceManager::commit_all(&repo_path, "init repo").await?;
+
+    let db_url = format!("sqlite://{}", db_file.display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await?);
+    store.migrate().await?;
+
+    let task_id = "task-demo-001";
+    let (_, spec1) = store
+        .create_task(
+            task_id,
+            "导出与当前筛选一致",
+            &base_sha,
+            vec!["export.txt".into()],
+            vec!["must export all matching filtered rows".into()],
+            serde_json::json!({"format": "csv"}),
+            5,
+        )
+        .await?;
+    let lease_a = store
+        .acquire_or_takeover_lease(task_id, "agent-a", 300, false)
+        .await?;
+    println!(
+        "[1] Created task {task_id} (spec_rev={}, base_sha={}, lease_epoch={})",
+        spec1.spec_rev,
+        &base_sha[..7],
+        lease_a.epoch
+    );
+
+    let bus = FactBus::new(64);
+    let policies_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
+    let scheduler = SwarmScheduler::new(
+        store.clone(),
+        bus,
+        Arc::new(DemoSwarmWorker),
+        Some(policies_dir),
+    );
+
+    let subtasks = vec![
+        SubtaskSpec {
+            id: "investigate-filter".into(),
+            kind: SubtaskKind::Investigate,
+            description: "Inspect filter logic".into(),
+            depends_on: vec![],
+            hypothesis_id: None,
+            race_group: None,
+            needs_worktree: false,
+            worker_override: None,
+        },
+        SubtaskSpec {
+            id: "hyp-1-falsy".into(),
+            kind: SubtaskKind::Repro,
+            description: "Check pagination hypothesis".into(),
+            depends_on: vec![],
+            hypothesis_id: Some("hyp-1".into()),
+            race_group: None,
+            needs_worktree: false,
+            worker_override: None,
+        },
+        SubtaskSpec {
+            id: "hyp-2-slow".into(),
+            kind: SubtaskKind::Implement,
+            description: "Slow branch bound to hyp-2".into(),
+            depends_on: vec![],
+            hypothesis_id: Some("hyp-2".into()),
+            race_group: None,
+            needs_worktree: false,
+            worker_override: None,
+        },
+        SubtaskSpec {
+            id: "impl-export".into(),
+            kind: SubtaskKind::Implement,
+            description: "Implement filtered export".into(),
+            depends_on: vec!["investigate-filter".into()],
+            hypothesis_id: None,
+            race_group: None,
+            needs_worktree: true,
+            worker_override: None,
+        },
+    ];
+
+    let report = scheduler
+        .run_dag(
+            task_id,
+            lease_a.epoch,
+            repo_path.clone(),
+            wt_root.clone(),
+            subtasks,
+        )
+        .await?;
+    println!(
+        "[2] t=0 Parallel Swarm finished in {}ms (max_concurrent={}, pruned_branches={}, candidate={:?})",
+        report.metrics.wall_time_ms,
+        report.metrics.max_concurrent_agents,
+        report.metrics.pruned_branches,
+        report.candidate_shas.first().map(|s| &s[..7])
+    );
+
+    // Simulate spec revision + main advancing before Agent B takes over.
+    let spec2 = store
+        .revise_spec(
+            task_id,
+            lease_a.epoch,
+            Some("导出与当前筛选一致（含权限过滤）".into()),
+            vec!["export.txt".into()],
+            vec![
+                "must export all matching filtered rows".into(),
+                "must enforce permission filter".into(),
+            ],
+            serde_json::json!({"format": "csv", "auth": "enforce"}),
+        )
+        .await?;
+    tokio::fs::write(repo_path.join("README.md"), "# Demo App v2\n").await?;
+    let new_base = GitWorkspaceManager::commit_all(&repo_path, "main: update README").await?;
+    let lease_b = store
+        .acquire_or_takeover_lease(task_id, "agent-b", 300, true)
+        .await?;
+    store
+        .update_base_sha(task_id, lease_b.epoch, &new_base)
+        .await?;
+    let bundle = store.build_handoff_bundle(task_id).await?;
+    println!(
+        "[3] Agent B took over (lease_epoch={}, spec_rev={}, new_base={}, stale_evidences={})",
+        lease_b.epoch,
+        bundle.latest_spec.spec_rev,
+        &new_base[..7],
+        bundle.stale_verifications.len()
+    );
+
+    // Agent B builds updated candidate on new_base, Combiner builds exact combined tree, Verifier verifies it.
+    let wt_b = wt_root.join("agent-b");
+    GitWorkspaceManager::create_worktree(&repo_path, &wt_b, &new_base, Some("kernel/agent-b"))
+        .await?;
+    tokio::fs::write(
+        wt_b.join("export.txt"),
+        "export=all_filtered_rows\nauth=enforced\n",
+    )
+    .await?;
+    let cand_b_sha = GitWorkspaceManager::commit_all(&wt_b, "agent-b: filtered + auth").await?;
+    let combined = GitWorkspaceManager::combine_candidates_onto_base(
+        &repo_path,
+        &wt_root.join("combine"),
+        &new_base,
+        &[cand_b_sha],
+    )
+    .await?;
+
+    let verifier = IndependentVerifier::new(store.clone());
+    let oracles = vec![OracleSpec {
+        oracle_id: "export-auth-check".into(),
+        oracle_hash: "v1".into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            "grep -q all_filtered_rows export.txt && grep -q auth=enforced export.txt".into(),
+        ],
+        is_release_gate: true,
+        hermetic: true,
+        mode: VerificationMode::NewCapabilityContract,
+        observed_target: "combined_worktree".into(),
+        preconditions: "clean tree".into(),
+        skip_unverified_reason: None,
+    }];
+    verifier
+        .verify_combined_tree(
+            task_id,
+            spec2.spec_rev,
+            &combined.combined_sha,
+            &new_base,
+            "env-lock-v1",
+            &combined.combined_worktree_path,
+            &oracles,
+        )
+        .await?;
+
+    let gate = verifier
+        .evaluate_release_gate(
+            task_id,
+            spec2.spec_rev,
+            &new_base,
+            &combined.combined_sha,
+            &["export-auth-check".into()],
+        )
+        .await?;
+    println!(
+        "[4] Combined tree {} verified: gate.passed={}",
+        &combined.combined_sha[..7],
+        gate.passed
+    );
+
+    GitWorkspaceManager::fast_forward_cas(&repo_path, "main", &new_base, &combined.combined_sha)
+        .await?;
+    store
+        .transition_stage(task_id, spec2.spec_rev, lease_b.epoch, TaskStage::Merged)
+        .await?;
+
+    // Approval + EffectBroker crash-before-receipt reconciliation demo.
+    let approval_id = "app-deploy-1".to_string();
+    let effect_id = "eff-deploy-1".to_string();
+    store
+        .record_approval(ApprovalRecord {
+            id: approval_id.clone(),
+            task_id: task_id.into(),
+            approval_kind: ApprovalKind::ExternalEffect,
+            bound_spec_rev: spec2.spec_rev,
+            bound_target_sha: Some(combined.combined_sha.clone()),
+            bound_effect_id: Some(effect_id.clone()),
+            approver: "human-lead".into(),
+            approved_at: Utc::now(),
+            invalidated_reason: None,
+        })
+        .await?;
+
+    let target = DemoTarget {
+        executed: Mutex::new(HashMap::new()),
+        exec_count: Mutex::new(0),
+    };
+    let broker = EffectBroker::new(
+        store.clone(),
+        BrokerCredentials {
+            service_name: "prod-deployer".into(),
+            bearer_token: "broker-only-secret".into(),
+        },
+    );
+    let intent = EffectIntent {
+        effect_id: effect_id.clone(),
+        task_id: task_id.into(),
+        spec_rev: spec2.spec_rev,
+        target_sha: combined.combined_sha.clone(),
+        target_system: "prod-deployer".into(),
+        action_type: "deploy".into(),
+        idempotency_key: format!(
+            "{task_id}:rev{}:{}",
+            spec2.spec_rev,
+            &combined.combined_sha[..7]
+        ),
+        supports_idempotent_retry: false,
+        supports_reconcile_query: true,
+        state: EffectState::IntentPersisted,
+        approval_id: Some(approval_id),
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    };
+
+    let crash_res = broker
+        .execute_effect(
+            intent,
+            lease_b.epoch,
+            &["export-auth-check".into()],
+            &target,
+            Some(&DemoCrashBeforeReceipt),
+        )
+        .await;
+    println!("[5] Fault-injected deploy result: {:?}", crash_res.err());
+
+    let reconciled = broker
+        .reconcile_effect(&effect_id, lease_b.epoch, &target)
+        .await?;
+    let total_remote_calls = *target.exec_count.lock().await;
+    println!(
+        "[6] Reconciled effect state: {:?}, remote execution count = {} (zero duplicates!)",
+        reconciled.state, total_remote_calls
+    );
+
+    Ok(())
+}
+
+async fn run_smoke_live(
+    slot_id: &str,
+    explicit_config: Option<&std::path::Path>,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let repo_path = temp.path().join("repo");
+    let wt_root = temp.path().join("worktrees");
+    let db_file = temp.path().join("smoke_live.db");
+    tokio::fs::create_dir_all(&repo_path).await?;
+    let assets = resolve_runtime_assets(explicit_config, &repo_path)?;
+
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.name", "Kernel Live Smoke"],
+        vec!["config", "user.email", "smoke@kernel.local"],
+    ] {
+        let out = Command::new("git")
+            .args(&args)
+            .current_dir(&repo_path)
+            .output()
+            .await?;
+        anyhow::ensure!(out.status.success(), "git {:?} failed", args);
+    }
+
+    tokio::fs::write(
+        repo_path.join("calc.py"),
+        "def add(a, b):\n    return a - b\n",
+    )
+    .await?;
+    tokio::fs::write(
+        repo_path.join("test_calc.py"),
+        "from calc import add\nassert add(2, 3) == 5, f\"expected 5, got {add(2, 3)}\"\nprint(\"ALL_TESTS_PASSED\")\n",
+    )
+    .await?;
+    scaffold_project(&repo_path, false)?;
+    let base_sha = GitWorkspaceManager::commit_all(&repo_path, "init buggy calc").await?;
+
+    let db_url = format!("sqlite://{}", db_file.display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await?);
+    store.migrate().await?;
+
+    let cfg = ProvidersConfig::from_file(&assets.config_path)?;
+    let mut slots = cfg.to_provider_slots()?;
+    resolve_slot_adapter_paths(&mut slots, &assets);
+    for slot in &mut slots {
+        store.upsert_slot(slot).await?;
+    }
+
+    let task_id = "task-live-smoke";
+    let raw_prompt =
+        "Fix add(a, b) in calc.py so it returns a + b. Only edit calc.py and do NOT modify test_calc.py or any other file.";
+    store
+        .create_task(
+            task_id,
+            raw_prompt,
+            &base_sha,
+            vec!["calc.py".into()],
+            vec!["add(2, 3) must equal 5".into()],
+            serde_json::json!({}),
+            3,
+        )
+        .await?;
+    let lease = store
+        .acquire_or_takeover_lease(task_id, "live-smoke-runner", 300, false)
+        .await?;
+    let handoff = store.build_handoff_bundle(task_id).await?;
+
+    let wt_path = wt_root.join("live-smoke-impl");
+    GitWorkspaceManager::create_worktree(
+        &repo_path,
+        &wt_path,
+        &base_sha,
+        Some("kernel/live-smoke"),
+    )
+    .await?;
+
+    let subtask = SubtaskSpec {
+        id: "impl".into(),
+        kind: SubtaskKind::Implement,
+        description: "Fix calc.py add()".into(),
+        depends_on: vec![],
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: true,
+        worker_override: None,
+    };
+    let policy_text = compose_repo_context(&repo_path, Some(&assets.policies_dir), subtask.kind);
+    let ctx = WorkerContext {
+        task_id: task_id.into(),
+        spec_rev: 1,
+        raw_user_prompt: raw_prompt.into(),
+        subtask,
+        repo_path: repo_path.clone(),
+        worktree_path: Some(wt_path.clone()),
+        handoff,
+        policy_text,
+        fact_bus: FactBus::new(16),
+    };
+
+    let mut req = RoutingRequest::for_subtask(task_id, "impl", SubtaskKind::Implement);
+    req.pin_slot_or_vendor = Some(slot_id.into());
+    req.failover_mode = FailoverMode::StrictWait;
+
+    println!(
+        "[1] Dispatching live subtask to slot '{slot_id}' (worktree={})...",
+        wt_path.display()
+    );
+    let exec = FailoverExecutor::new(store.clone(), store.clone(), cfg.router);
+    let report = exec
+        .run_with_failover(
+            &ctx,
+            req,
+            lease.epoch,
+            &temp.path().join("logs"),
+            CancellationToken::new(),
+        )
+        .await?;
+
+    let cand_sha = report
+        .output
+        .candidate_sha
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("adapter finished without producing candidate_sha"))?;
+    println!(
+        "[2] Slot '{}' finished: candidate_sha={}, handoffs_used={}, tokens={}, cached={}",
+        report.final_slot_id,
+        &cand_sha[..7],
+        report.handoffs_used,
+        report.total_tokens_spent,
+        report.total_cached_tokens
+    );
+
+    let combined = GitWorkspaceManager::combine_candidates_onto_base(
+        &repo_path,
+        &wt_root.join("combine"),
+        &base_sha,
+        &[cand_sha],
+    )
+    .await?;
+
+    let verifier = IndependentVerifier::new(store.clone());
+    let anti_gaming = verifier
+        .check_diff_anti_gaming(
+            task_id,
+            1,
+            &repo_path,
+            &base_sha,
+            &combined.combined_sha,
+            "live-env",
+            &AntiGamingConfig {
+                allowed_scope: vec!["calc.py".into()],
+                allow_existing_test_edits: false,
+                protected_gate_prefixes: vec!["contracts/".into()],
+            },
+        )
+        .await?;
+
+    let unit_oracle = OracleSpec {
+        oracle_id: "python-unit-test".into(),
+        oracle_hash: "v1".into(),
+        command: vec!["python3".into(), "test_calc.py".into()],
+        is_release_gate: true,
+        hermetic: true,
+        mode: VerificationMode::NewCapabilityContract,
+        observed_target: "combined_worktree".into(),
+        preconditions: "clean combined tree".into(),
+        skip_unverified_reason: None,
+    };
+    let unit_evs = verifier
+        .verify_combined_tree(
+            task_id,
+            1,
+            &combined.combined_sha,
+            &base_sha,
+            "live-env",
+            &combined.combined_worktree_path,
+            &[unit_oracle],
+        )
+        .await?;
+
+    let gate = verifier
+        .evaluate_release_gate(
+            task_id,
+            1,
+            &base_sha,
+            &combined.combined_sha,
+            &["anti-gaming-diff-gate".into(), "python-unit-test".into()],
+        )
+        .await?;
+
+    println!(
+        "[3] Combined tree {} verification: anti_gaming={:?}, unit_test={:?}, gate.passed={}",
+        &combined.combined_sha[..7],
+        anti_gaming.status,
+        unit_evs[0].status,
+        gate.passed
+    );
+    anyhow::ensure!(gate.passed, "release gate failed: {:?}", gate.reasons);
+
+    GitWorkspaceManager::fast_forward_cas(&repo_path, "main", &base_sha, &combined.combined_sha)
+        .await?;
+    store
+        .transition_stage(task_id, 1, lease.epoch, TaskStage::Merged)
+        .await?;
+
+    let final_bundle = store.build_handoff_bundle(task_id).await?;
+    let audits = store.list_handoff_audits(task_id, "impl").await?;
+    let (h_path, a_path) =
+        export_markdown_reports(&final_bundle, &audits, &temp.path().join("reports"))?;
+    let snaps = store.list_slot_snapshots().await?;
+    let used_snap = snaps
+        .into_iter()
+        .find(|s| s.slot.slot_id == report.final_slot_id);
+    println!(
+        "[4] CAS landed on main! Exported reports: {}, {}",
+        h_path.display(),
+        a_path.display()
+    );
+    if let Some(s) = used_snap {
+        println!(
+            "[5] QuotaLedger snapshot for '{}': tokens_used_in_window={}, headroom={}%, health={:?}",
+            s.slot.slot_id, s.slot.tokens_used_in_window, s.headroom_pct, s.effective_health
+        );
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_live_multi_platform(
+    repo: PathBuf,
+    goal: String,
+    explicit_config: Option<PathBuf>,
+    impl_slot: String,
+    review_slot: String,
+    explicit_test_cmd: Option<String>,
+    scope: Vec<String>,
+    land_main: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        repo.is_dir(),
+        "repo path does not exist: {}",
+        repo.display()
+    );
+    let assets = resolve_runtime_assets(explicit_config.as_deref(), &repo)?;
+    let test_cmd = explicit_test_cmd
+        .or_else(|| detect_default_test_cmd(&repo))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not auto-detect project test command in {}; pass --test-cmd <cmd>",
+                repo.display()
+            )
+        })?;
+
+    // Verify clean git repo (prevents silent loss of dirty working tree edits)
+    let dirty = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        dirty.status.success(),
+        "not a valid git repository: {}",
+        repo.display()
+    );
+    let dirty_str = String::from_utf8_lossy(&dirty.stdout).trim().to_string();
+    anyhow::ensure!(
+        dirty_str.is_empty(),
+        "working tree is dirty in {}; commit or stash uncommitted changes first:\n{}",
+        repo.display(),
+        dirty_str
+    );
+
+    // Auto-scaffold AGENTS.md and docs/ if missing, and commit cleanly to baseline
+    let written = scaffold_project(&repo, false)?;
+    if !written.is_empty() {
+        GitWorkspaceManager::commit_all(&repo, "chore: scaffold agent-kernel standard docs")
+            .await?;
+    }
+
+    let base_sha = GitWorkspaceManager::head_sha(&repo).await?;
+    let branch_out = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    let orig_branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+
+    let ak_dir = repo.join(".agent-kernel");
+    let wt_root = ak_dir.join("worktrees");
+    let reports_dir = ak_dir.join("reports");
+    let db_file = ak_dir.join("kernel.db");
+    tokio::fs::create_dir_all(&ak_dir).await?;
+
+    let db_url = format!("sqlite://{}", db_file.display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await?);
+    store.migrate().await?;
+
+    let cfg = ProvidersConfig::from_file(&assets.config_path)?;
+    let mut slots = cfg.to_provider_slots()?;
+    resolve_slot_adapter_paths(&mut slots, &assets);
+    for slot in &mut slots {
+        if store.get_slot(&slot.slot_id).await.is_err() {
+            store.upsert_slot(slot).await?;
+        }
+    }
+
+    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+    let task_id = format!("task-{short_id}");
+    let log_dir = ak_dir.join("logs").join(&task_id);
+    tokio::fs::create_dir_all(&log_dir).await?;
+
+    store
+        .create_task(
+            &task_id,
+            &goal,
+            &base_sha,
+            scope.clone(),
+            vec!["Respect allowed scope; independent verifier + semantic reviewer gate release".into()],
+            serde_json::json!({"test_cmd": test_cmd, "impl_slot": impl_slot, "review_slot": review_slot}),
+            3,
+        )
+        .await?;
+    let lease = store
+        .acquire_or_takeover_lease(&task_id, "run-live-coordinator", 600, false)
+        .await?;
+
+    let impl_wt = wt_root.join(format!("{task_id}-impl"));
+    GitWorkspaceManager::create_worktree(&repo, &impl_wt, &base_sha, None).await?;
+
+    println!(
+        "[1] Task {} started on {}@{} (impl_slot={}, review_slot={})",
+        task_id,
+        orig_branch,
+        &base_sha[..7],
+        impl_slot,
+        review_slot
+    );
+
+    let impl_subtask = SubtaskSpec {
+        id: "impl".into(),
+        kind: SubtaskKind::Implement,
+        description: goal.clone(),
+        depends_on: vec![],
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: true,
+        worker_override: None,
+    };
+    let impl_ctx = WorkerContext {
+        task_id: task_id.clone(),
+        spec_rev: 1,
+        raw_user_prompt: goal.clone(),
+        subtask: impl_subtask,
+        repo_path: repo.clone(),
+        worktree_path: Some(impl_wt.clone()),
+        handoff: store.build_handoff_bundle(&task_id).await?,
+        policy_text: compose_repo_context(
+            &repo,
+            Some(&assets.policies_dir),
+            SubtaskKind::Implement,
+        ),
+        fact_bus: FactBus::new(16),
+    };
+
+    let mut impl_req = RoutingRequest::for_subtask(&task_id, "impl", SubtaskKind::Implement);
+    impl_req.pin_slot_or_vendor = Some(impl_slot.clone());
+    impl_req.failover_mode = FailoverMode::PeerTierFailover;
+
+    let exec = FailoverExecutor::new(store.clone(), store.clone(), cfg.router.clone());
+    let impl_report = exec
+        .run_with_failover(
+            &impl_ctx,
+            impl_req,
+            lease.epoch,
+            &log_dir,
+            CancellationToken::new(),
+        )
+        .await?;
+
+    let cand_sha =
+        impl_report.output.candidate_sha.clone().ok_or_else(|| {
+            anyhow::anyhow!("implementer finished without producing candidate_sha")
+        })?;
+
+    let combine_wt = wt_root.join(format!("{task_id}-combine"));
+    let combined = GitWorkspaceManager::combine_candidates_onto_base(
+        &repo,
+        &combine_wt,
+        &base_sha,
+        std::slice::from_ref(&cand_sha),
+    )
+    .await?;
+
+    store
+        .submit_candidate(
+            CandidateArtifact {
+                id: uuid::Uuid::new_v4().to_string(),
+                task_id: task_id.clone(),
+                spec_rev: 1,
+                subtask_id: "impl".into(),
+                worker_id: impl_report.final_slot_id.clone(),
+                base_sha: base_sha.clone(),
+                candidate_sha: cand_sha.clone(),
+                combined_tree_sha: Some(combined.combined_sha.clone()),
+                claims: impl_report.output.claims.clone(),
+                created_at: Utc::now(),
+            },
+            lease.epoch,
+        )
+        .await?;
+
+    println!(
+        "[2] Impl '{}' finished: candidate={}, combined={}, handoffs={}, tokens={}, cached={}",
+        impl_report.final_slot_id,
+        &cand_sha[..7],
+        &combined.combined_sha[..7],
+        impl_report.handoffs_used,
+        impl_report.total_tokens_spent,
+        impl_report.total_cached_tokens
+    );
+
+    let verifier = IndependentVerifier::new(store.clone());
+    let anti_gaming = verifier
+        .check_diff_anti_gaming(
+            &task_id,
+            1,
+            &repo,
+            &base_sha,
+            &combined.combined_sha,
+            "live-env",
+            &AntiGamingConfig {
+                allowed_scope: scope.clone(),
+                allow_existing_test_edits: false,
+                protected_gate_prefixes: vec![".github/workflows/".into(), "contracts/".into()],
+            },
+        )
+        .await?;
+
+    let test_oracle = OracleSpec {
+        oracle_id: "local-test".into(),
+        oracle_hash: format!("sh-c:{test_cmd}"),
+        command: vec!["sh".into(), "-c".into(), test_cmd.clone()],
+        is_release_gate: true,
+        hermetic: true,
+        mode: VerificationMode::NewCapabilityContract,
+        observed_target: "combined_worktree".into(),
+        preconditions: "clean combined tree".into(),
+        skip_unverified_reason: None,
+    };
+    let test_evs = verifier
+        .verify_combined_tree(
+            &task_id,
+            1,
+            &combined.combined_sha,
+            &base_sha,
+            "live-env",
+            &combined.combined_worktree_path,
+            &[test_oracle],
+        )
+        .await?;
+
+    println!(
+        "[3] Combiner checks: anti_gaming={:?}, local_test={:?} (`{}`)",
+        anti_gaming.status, test_evs[0].status, test_cmd
+    );
+
+    // Pack review bundle from DB truth + git diff for isolated Semantic Reviewer
+    let pre_review_bundle = store.build_handoff_bundle(&task_id).await?;
+    let review_pkg = CloudContextPacker::pack_review_bundle(
+        &repo,
+        &pre_review_bundle,
+        &base_sha,
+        &combined.combined_sha,
+    )
+    .await?;
+    let review_desc = format!(
+        "Perform an independent semantic review of the candidate diff and verification summaries below.\n\
+        Reply with ONLY a single valid JSON object matching this exact schema (no markdown fences, no extra prose):\n\
+        {{\"verdict\":\"pass|fail|uncertain\",\"score\":0.95,\"blocking_issues\":[],\"non_blocking_issues\":[],\"evidence_checked\":[\"...\"],\"recommended_next_step\":\"accept|revise|human_review\"}}\n\n\
+        REVIEW PACKAGE JSON:\n{}",
+        serde_json::to_string_pretty(&review_pkg)?
+    );
+
+    let review_subtask = SubtaskSpec {
+        id: "semantic-review".into(),
+        kind: SubtaskKind::SemanticReview,
+        description: review_desc,
+        depends_on: vec!["impl".into()],
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: false,
+        worker_override: None,
+    };
+    let review_ctx = WorkerContext {
+        task_id: task_id.clone(),
+        spec_rev: 1,
+        raw_user_prompt: goal.clone(),
+        subtask: review_subtask,
+        repo_path: repo.clone(),
+        worktree_path: Some(combined.combined_worktree_path.clone()),
+        handoff: pre_review_bundle,
+        policy_text: compose_repo_context(
+            &repo,
+            Some(&assets.policies_dir),
+            SubtaskKind::SemanticReview,
+        ),
+        fact_bus: FactBus::new(16),
+    };
+
+    let mut review_req =
+        RoutingRequest::for_subtask(&task_id, "semantic-review", SubtaskKind::SemanticReview);
+    review_req.pin_slot_or_vendor = Some(review_slot.clone());
+    review_req.failover_mode = FailoverMode::StrictWait;
+
+    println!("[4] Dispatching SemanticReview to slot '{review_slot}'...");
+    let review_report = exec
+        .run_with_failover(
+            &review_ctx,
+            review_req,
+            lease.epoch,
+            &log_dir,
+            CancellationToken::new(),
+        )
+        .await?;
+
+    let (parsed_review, review_ev) = verifier
+        .record_semantic_review(
+            &task_id,
+            1,
+            &combined.combined_sha,
+            &base_sha,
+            "live-env",
+            &review_report.final_slot_id,
+            &review_report.output.summary,
+        )
+        .await?;
+    println!(
+        "    Reviewer '{}' verdict={:?}, score={:.2}, evidence_status={:?}, tokens={}",
+        review_report.final_slot_id,
+        parsed_review.verdict,
+        parsed_review.score,
+        review_ev.status,
+        review_report.total_tokens_spent
+    );
+
+    let gate = verifier
+        .evaluate_release_gate(
+            &task_id,
+            1,
+            &base_sha,
+            &combined.combined_sha,
+            &[
+                "anti-gaming-diff-gate".into(),
+                "local-test".into(),
+                "semantic-review".into(),
+            ],
+        )
+        .await?;
+
+    println!(
+        "[5] Release gate evaluated: passed={}, reasons={:?}",
+        gate.passed, gate.reasons
+    );
+    anyhow::ensure!(gate.passed, "release gate failed: {:?}", gate.reasons);
+
+    let delivery_branch = format!("ak/{task_id}");
+    let branch_upd = Command::new("git")
+        .args(["branch", "-f", &delivery_branch, &combined.combined_sha])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        branch_upd.status.success(),
+        "failed creating delivery branch {}",
+        delivery_branch
+    );
+
+    if land_main {
+        GitWorkspaceManager::fast_forward_cas(
+            &repo,
+            &orig_branch,
+            &base_sha,
+            &combined.combined_sha,
+        )
+        .await?;
+        store
+            .transition_stage(&task_id, 1, lease.epoch, TaskStage::Merged)
+            .await?;
+    } else {
+        store
+            .transition_stage(&task_id, 1, lease.epoch, TaskStage::CandidateVerified)
+            .await?;
+    }
+
+    // Cleanup temporary worktrees so the workspace stays spotless
+    let _ = GitWorkspaceManager::remove_worktree(&repo, &impl_wt).await;
+    let _ = GitWorkspaceManager::remove_worktree(&repo, &combine_wt).await;
+
+    let final_bundle = store.build_handoff_bundle(&task_id).await?;
+    let mut audits = store.list_handoff_audits(&task_id, "impl").await?;
+    let mut rev_audits = store
+        .list_handoff_audits(&task_id, "semantic-review")
+        .await?;
+    audits.append(&mut rev_audits);
+    let (h_path, a_path) = export_markdown_reports(&final_bundle, &audits, &reports_dir)?;
+
+    println!("[6] Persisted artifacts & reports:");
+    println!(
+        "    - Delivery branch : {delivery_branch} ({})",
+        &combined.combined_sha[..7]
+    );
+    println!("    - Kernel DB       : {}", db_file.display());
+    println!("    - Handoff Report  : {}", h_path.display());
+    println!("    - Audit Report    : {}", a_path.display());
+    println!("    - Adapter Logs    : {}", log_dir.display());
+    println!(
+        "    - Inspect diff    : git -C {} diff {}..{}",
+        repo.display(),
+        orig_branch,
+        delivery_branch
+    );
+
+    let snaps = store.list_slot_snapshots().await?;
+    for s in snaps {
+        if s.slot.slot_id == impl_report.final_slot_id
+            || s.slot.slot_id == review_report.final_slot_id
+        {
+            println!(
+                "    - Quota [{}] : tokens_used_in_window={}, headroom={}%, health={:?}",
+                s.slot.slot_id, s.slot.tokens_used_in_window, s.headroom_pct, s.effective_health
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_slice_arg(idx: usize, raw: &str) -> (String, String) {
+    if let Some((prefix, rest)) = raw.split_once(':') {
+        let id = prefix.trim();
+        let desc = rest.trim();
+        if !id.is_empty()
+            && !desc.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return (id.to_string(), desc.to_string());
+        }
+    }
+    (format!("slice-{}", idx + 1), raw.trim().to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_swarm_live(
+    repo: PathBuf,
+    goal: String,
+    explicit_config: Option<PathBuf>,
+    plan_file: Option<PathBuf>,
+    slices: Vec<String>,
+    no_investigate: bool,
+    include_ambiguity: bool,
+    impl_slot: Option<String>,
+    review_slot: Option<String>,
+    explicit_test_cmd: Option<String>,
+    scope: Vec<String>,
+    land_main: bool,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        repo.is_dir(),
+        "repo path does not exist: {}",
+        repo.display()
+    );
+    let assets = resolve_runtime_assets(explicit_config.as_deref(), &repo)?;
+    let test_cmd = explicit_test_cmd
+        .or_else(|| detect_default_test_cmd(&repo))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not auto-detect project test command in {}; pass --test-cmd <cmd>",
+                repo.display()
+            )
+        })?;
+
+    let dirty = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        dirty.status.success(),
+        "not a valid git repository: {}",
+        repo.display()
+    );
+    let dirty_str = String::from_utf8_lossy(&dirty.stdout).trim().to_string();
+    anyhow::ensure!(
+        dirty_str.is_empty(),
+        "working tree is dirty in {}; commit or stash uncommitted changes first:\n{}",
+        repo.display(),
+        dirty_str
+    );
+
+    let written = scaffold_project(&repo, false)?;
+    if !written.is_empty() {
+        GitWorkspaceManager::commit_all(&repo, "chore: scaffold agent-kernel standard docs")
+            .await?;
+    }
+
+    let base_sha = GitWorkspaceManager::head_sha(&repo).await?;
+    let branch_out = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    let orig_branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+
+    let ak_dir = repo.join(".agent-kernel");
+    let wt_root = ak_dir.join("worktrees");
+    let reports_dir = ak_dir.join("reports");
+    let db_file = ak_dir.join("kernel.db");
+    tokio::fs::create_dir_all(&ak_dir).await?;
+
+    let db_url = format!("sqlite://{}", db_file.display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await?);
+    store.migrate().await?;
+
+    let mut cfg = ProvidersConfig::from_file(&assets.config_path)?;
+    let mut slots = cfg.to_provider_slots()?;
+    resolve_slot_adapter_paths(&mut slots, &assets);
+    let has_api_payg = slots
+        .iter()
+        .any(|s| matches!(s.slot_class, SlotClass::ApiPayg));
+    for slot in &mut slots {
+        if store.get_slot(&slot.slot_id).await.is_err() {
+            store.upsert_slot(slot).await?;
+        }
+    }
+
+    let (initial_subtasks, mut slot_overrides) = if let Some(ref p) = plan_file {
+        load_swarm_plan(p)?
+    } else {
+        let mut subs = Vec::new();
+        if !no_investigate {
+            subs.push(SubtaskSpec {
+                id: "investigate".into(),
+                kind: SubtaskKind::Investigate,
+                description: format!(
+                    "Inspect the codebase and identify key files, constraints, and edge cases relevant to the goal:\n{goal}"
+                ),
+                depends_on: vec![],
+                hypothesis_id: None,
+                race_group: None,
+                needs_worktree: false,
+                worker_override: None,
+            });
+        }
+        if include_ambiguity {
+            subs.push(SubtaskSpec {
+                id: "ambiguity-hunter".into(),
+                kind: SubtaskKind::AmbiguityHunter,
+                description: format!(
+                    "Hunt for subtle edge cases or behavioral ambiguities in the goal and summarize concrete assumptions:\n{goal}"
+                ),
+                depends_on: vec![],
+                hypothesis_id: None,
+                race_group: None,
+                needs_worktree: false,
+                worker_override: None,
+            });
+        }
+        if slices.is_empty() {
+            subs.push(SubtaskSpec {
+                id: "impl".into(),
+                kind: SubtaskKind::Implement,
+                description: goal.clone(),
+                depends_on: vec![],
+                hypothesis_id: None,
+                race_group: None,
+                needs_worktree: true,
+                worker_override: None,
+            });
+        } else {
+            for (idx, raw) in slices.iter().enumerate() {
+                let (sid, desc) = parse_slice_arg(idx, raw);
+                subs.push(SubtaskSpec {
+                    id: sid,
+                    kind: SubtaskKind::Implement,
+                    description: desc,
+                    depends_on: vec![],
+                    hypothesis_id: None,
+                    race_group: None,
+                    needs_worktree: true,
+                    worker_override: None,
+                });
+            }
+        }
+        (subs, HashMap::new())
+    };
+
+    if let Some(ref slot) = impl_slot {
+        if slices.len() <= 1 && plan_file.is_none() {
+            slot_overrides.insert("implement".to_string(), slot.clone());
+        }
+    } else if slices.len() > 1 || plan_file.is_some() {
+        // Fan out parallel implementation slices across all healthy Frontier slots.
+        if let Some(policy) = cfg.roles.get_mut("implement") {
+            policy.mode = "auto".to_string();
+            policy.pin = None;
+        }
+    }
+
+    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+    let task_id = format!("task-{short_id}");
+    let log_dir = ak_dir.join("logs").join(&task_id);
+    tokio::fs::create_dir_all(&log_dir).await?;
+
+    store
+        .create_task(
+            &task_id,
+            &goal,
+            &base_sha,
+            scope.clone(),
+            vec![
+                "Zero-ceiling parallel DAG execution; respect allowed scope; Combiner + SemanticReview gate release".into(),
+            ],
+            serde_json::json!({
+                "mode": "run-swarm",
+                "config": assets.config_path,
+                "test_cmd": test_cmd,
+                "subtask_count": initial_subtasks.len(),
+            }),
+            3,
+        )
+        .await?;
+    let lease = store
+        .acquire_or_takeover_lease(&task_id, "run-swarm-coordinator", 600, false)
+        .await?;
+
+    println!(
+        "[1] Swarm task {} started on {}@{} (subtasks={}, config={})",
+        task_id,
+        orig_branch,
+        &base_sha[..7],
+        initial_subtasks.len(),
+        assets.config_path.display()
+    );
+
+    let exec = Arc::new(FailoverExecutor::new(
+        store.clone(),
+        store.clone(),
+        cfg.router.clone(),
+    ));
+    let worker = Arc::new(RoutedSwarmWorker::new(
+        exec.clone(),
+        store.clone(),
+        cfg.roles.clone(),
+        has_api_payg,
+        lease.epoch,
+        log_dir.clone(),
+        slot_overrides,
+    ));
+    let scheduler = SwarmScheduler::new(
+        store.clone(),
+        FactBus::new(64),
+        worker.clone(),
+        Some(assets.policies_dir.clone()),
+    );
+
+    let report = scheduler
+        .run_dag(
+            &task_id,
+            lease.epoch,
+            repo.clone(),
+            wt_root.clone(),
+            initial_subtasks.clone(),
+        )
+        .await?;
+
+    let telemetry = worker.telemetry_snapshot().await;
+    println!(
+        "[2] Swarm DAG finished: completed={}, max_concurrent_agents={}, pruned={}, wall_time={}ms",
+        report.metrics.tasks_completed,
+        report.metrics.max_concurrent_agents,
+        report.metrics.pruned_branches,
+        report.metrics.wall_time_ms
+    );
+
+    let mut primary_impl_vendor: Option<String> = None;
+    for sub in &initial_subtasks {
+        if let Some(tel) = telemetry.get(&sub.id) {
+            println!(
+                "    - Subtask '{}' -> slot={} (vendor={}), tokens={}, cached={}, handoffs={}",
+                sub.id, tel.slot_id, tel.vendor, tel.tokens, tel.cached_tokens, tel.handoffs_used
+            );
+            if matches!(
+                sub.kind,
+                SubtaskKind::Implement | SubtaskKind::RacePrototype
+            ) && primary_impl_vendor.is_none()
+            {
+                primary_impl_vendor = Some(tel.vendor.clone());
+            }
+        }
+    }
+
+    let mut unique_candidates: Vec<String> = Vec::new();
+    for sha in &report.candidate_shas {
+        if sha != &base_sha && !unique_candidates.contains(sha) {
+            unique_candidates.push(sha.clone());
+        }
+    }
+    anyhow::ensure!(
+        !unique_candidates.is_empty(),
+        "swarm finished without producing any candidate commits"
+    );
+
+    let combine_wt = wt_root.join(format!("{task_id}-combine"));
+    let combined = GitWorkspaceManager::combine_candidates_onto_base(
+        &repo,
+        &combine_wt,
+        &base_sha,
+        &unique_candidates,
+    )
+    .await?;
+
+    let verifier = IndependentVerifier::new(store.clone());
+    let anti_gaming = verifier
+        .check_diff_anti_gaming(
+            &task_id,
+            1,
+            &repo,
+            &base_sha,
+            &combined.combined_sha,
+            "live-env",
+            &AntiGamingConfig {
+                allowed_scope: scope.clone(),
+                allow_existing_test_edits: false,
+                protected_gate_prefixes: vec![".github/workflows/".into(), "contracts/".into()],
+            },
+        )
+        .await?;
+
+    let test_oracle = OracleSpec {
+        oracle_id: "local-test".into(),
+        oracle_hash: format!("sh-c:{test_cmd}"),
+        command: vec!["sh".into(), "-c".into(), test_cmd.clone()],
+        is_release_gate: true,
+        hermetic: true,
+        mode: VerificationMode::NewCapabilityContract,
+        observed_target: "combined_worktree".into(),
+        preconditions: "clean combined tree".into(),
+        skip_unverified_reason: None,
+    };
+    let test_evs = verifier
+        .verify_combined_tree(
+            &task_id,
+            1,
+            &combined.combined_sha,
+            &base_sha,
+            "live-env",
+            &combined.combined_worktree_path,
+            &[test_oracle],
+        )
+        .await?;
+
+    println!(
+        "[3] Combiner ({} candidates -> {}): anti_gaming={:?}, local_test={:?} (`{}`)",
+        unique_candidates.len(),
+        &combined.combined_sha[..7],
+        anti_gaming.status,
+        test_evs[0].status,
+        test_cmd
+    );
+
+    let pre_review_bundle = store.build_handoff_bundle(&task_id).await?;
+    let review_pkg = CloudContextPacker::pack_review_bundle(
+        &repo,
+        &pre_review_bundle,
+        &base_sha,
+        &combined.combined_sha,
+    )
+    .await?;
+
+    let mut context_notes = String::new();
+    for sub in &initial_subtasks {
+        if !matches!(
+            sub.kind,
+            SubtaskKind::Implement | SubtaskKind::RacePrototype
+        ) {
+            if let Some(out) = report.outputs.get(&sub.id) {
+                if !out.summary.trim().is_empty() {
+                    context_notes.push_str(&format!("\n- [{}] {}\n", sub.id, out.summary.trim()));
+                }
+            }
+        }
+    }
+
+    let review_desc = format!(
+        "Perform an independent semantic review of the combined candidate diff and verification summaries below.\n\
+        Reply with ONLY a single valid JSON object matching this exact schema (no markdown fences, no extra prose):\n\
+        {{\"verdict\":\"pass|fail|uncertain\",\"score\":0.95,\"blocking_issues\":[],\"non_blocking_issues\":[],\"evidence_checked\":[\"...\"],\"recommended_next_step\":\"accept|revise|human_review\"}}\n\n\
+        PARALLEL SUBTASK NOTES:{}\n\n\
+        REVIEW PACKAGE JSON:\n{}",
+        if context_notes.is_empty() { " (none)".to_string() } else { context_notes },
+        serde_json::to_string_pretty(&review_pkg)?
+    );
+
+    let review_subtask = SubtaskSpec {
+        id: "semantic-review".into(),
+        kind: SubtaskKind::SemanticReview,
+        description: review_desc,
+        depends_on: initial_subtasks.iter().map(|s| s.id.clone()).collect(),
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: false,
+        worker_override: None,
+    };
+    let review_ctx = WorkerContext {
+        task_id: task_id.clone(),
+        spec_rev: 1,
+        raw_user_prompt: goal.clone(),
+        subtask: review_subtask,
+        repo_path: repo.clone(),
+        worktree_path: Some(combined.combined_worktree_path.clone()),
+        handoff: pre_review_bundle,
+        policy_text: compose_repo_context(
+            &repo,
+            Some(&assets.policies_dir),
+            SubtaskKind::SemanticReview,
+        ),
+        fact_bus: FactBus::new(16),
+    };
+
+    let mut review_req =
+        RoutingRequest::for_subtask(&task_id, "semantic-review", SubtaskKind::SemanticReview);
+    if !has_api_payg {
+        review_req.allow_subscription_slots = true;
+    }
+    if let Some(ref pinned_rev) = review_slot {
+        review_req.pin_slot_or_vendor = Some(pinned_rev.clone());
+        review_req.failover_mode = FailoverMode::StrictWait;
+        review_req.allow_subscription_slots = true;
+        review_req.allow_downgrade = true;
+    } else {
+        if let Some(policy) = cfg.roles.get("semantic_review") {
+            review_req.allow_subscription_slots = policy.allow_subscription_slots || !has_api_payg;
+            review_req.allow_downgrade = policy.allow_downgrade;
+            if let Some(tier) = policy.required_tier {
+                review_req.required_tier = tier;
+            }
+            review_req.preferred_slots = policy.prefer.clone();
+        }
+        review_req.avoid_vendor = primary_impl_vendor.clone();
+        let snaps_now = store.list_slot_snapshots().await?;
+        if CapabilityRouter::select_slot(&snaps_now, &review_req).is_err() {
+            // Single-vendor pool fallback: drop avoid_vendor if no distinct vendor exists.
+            review_req.avoid_vendor = None;
+        }
+    }
+
+    println!(
+        "[4] Dispatching SemanticReview (avoid_vendor={:?}, pin={:?})...",
+        review_req.avoid_vendor, review_req.pin_slot_or_vendor
+    );
+    let review_report = exec
+        .run_with_failover(
+            &review_ctx,
+            review_req,
+            lease.epoch,
+            &log_dir,
+            CancellationToken::new(),
+        )
+        .await?;
+
+    let (parsed_review, review_ev) = verifier
+        .record_semantic_review(
+            &task_id,
+            1,
+            &combined.combined_sha,
+            &base_sha,
+            "live-env",
+            &review_report.final_slot_id,
+            &review_report.output.summary,
+        )
+        .await?;
+    println!(
+        "    Reviewer '{}' verdict={:?}, score={:.2}, evidence_status={:?}, tokens={}",
+        review_report.final_slot_id,
+        parsed_review.verdict,
+        parsed_review.score,
+        review_ev.status,
+        review_report.total_tokens_spent
+    );
+
+    let gate = verifier
+        .evaluate_release_gate(
+            &task_id,
+            1,
+            &base_sha,
+            &combined.combined_sha,
+            &[
+                "anti-gaming-diff-gate".into(),
+                "local-test".into(),
+                "semantic-review".into(),
+            ],
+        )
+        .await?;
+
+    println!(
+        "[5] Release gate evaluated: passed={}, reasons={:?}",
+        gate.passed, gate.reasons
+    );
+    anyhow::ensure!(gate.passed, "release gate failed: {:?}", gate.reasons);
+
+    let delivery_branch = format!("ak/{task_id}");
+    let branch_upd = Command::new("git")
+        .args(["branch", "-f", &delivery_branch, &combined.combined_sha])
+        .current_dir(&repo)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        branch_upd.status.success(),
+        "failed creating delivery branch {}",
+        delivery_branch
+    );
+
+    if land_main {
+        GitWorkspaceManager::fast_forward_cas(
+            &repo,
+            &orig_branch,
+            &base_sha,
+            &combined.combined_sha,
+        )
+        .await?;
+        store
+            .transition_stage(&task_id, 1, lease.epoch, TaskStage::Merged)
+            .await?;
+    } else {
+        store
+            .transition_stage(&task_id, 1, lease.epoch, TaskStage::CandidateVerified)
+            .await?;
+    }
+
+    // Cleanup combiner worktree and temporary `kernel/<task_id>/*` subtask branches.
+    let _ = GitWorkspaceManager::remove_worktree(&repo, &combine_wt).await;
+    let temp_branch_prefix = format!("refs/heads/kernel/{task_id}");
+    if let Ok(refs_out) = Command::new("git")
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            &temp_branch_prefix,
+        ])
+        .current_dir(&repo)
+        .output()
+        .await
+    {
+        for b in String::from_utf8_lossy(&refs_out.stdout).lines() {
+            let b = b.trim();
+            if !b.is_empty() {
+                let _ = Command::new("git")
+                    .args(["branch", "-D", b])
+                    .current_dir(&repo)
+                    .output()
+                    .await;
+            }
+        }
+    }
+
+    let final_bundle = store.build_handoff_bundle(&task_id).await?;
+    let mut audits = Vec::new();
+    for sub in &initial_subtasks {
+        let mut sub_audits = store.list_handoff_audits(&task_id, &sub.id).await?;
+        audits.append(&mut sub_audits);
+    }
+    let mut rev_audits = store
+        .list_handoff_audits(&task_id, "semantic-review")
+        .await?;
+    audits.append(&mut rev_audits);
+    let (h_path, a_path) = export_markdown_reports(&final_bundle, &audits, &reports_dir)?;
+
+    println!("[6] Persisted artifacts & reports:");
+    println!(
+        "    - Delivery branch : {delivery_branch} ({})",
+        &combined.combined_sha[..7]
+    );
+    println!("    - Kernel DB       : {}", db_file.display());
+    println!("    - Handoff Report  : {}", h_path.display());
+    println!("    - Audit Report    : {}", a_path.display());
+    println!("    - Adapter Logs    : {}", log_dir.display());
+    println!(
+        "    - Inspect diff    : git -C {} diff {}..{}",
+        repo.display(),
+        orig_branch,
+        delivery_branch
+    );
+
+    let snaps = store.list_slot_snapshots().await?;
+    for s in snaps {
+        if s.slot.tokens_used_in_window > 0 {
+            println!(
+                "    - Quota [{}] : tokens_used_in_window={}, headroom={}%, health={:?}",
+                s.slot.slot_id, s.slot.tokens_used_in_window, s.headroom_pct, s.effective_health
+            );
+        }
+    }
+
+    Ok(())
+}

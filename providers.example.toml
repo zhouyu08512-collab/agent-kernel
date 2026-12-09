@@ -1,0 +1,114 @@
+# Three-Platform Router Configuration: Codex (Local) + Antigravity (Local) + Gemini (Cloud)
+# Hot-swappable external config; no Rust recompilation required when tweaking quotas or adapters.
+
+[router]
+# Hard circuit breaker: max slot switches per subtask before pausing for human decision.
+# Note: short in-place RPM backoffs (<= short_backoff_threshold_secs) do NOT count toward max_handoffs.
+max_handoffs = 2
+max_task_token_budget = 600000
+short_backoff_threshold_secs = 20
+# Watchdog idle timeout (>= 180s to avoid killing slow reasoning / long cargo test runs)
+stall_timeout_secs = 180
+# Reservation lease TTL, continuously renewed on adapter heartbeat/progress events
+reservation_ttl_secs = 60
+
+# --- Local Execution Slots (Full Worktree / Shell / Runtime Verification Authority) ---
+
+[[slots]]
+id = "codex-local"
+vendor = "openai"
+model_tier = "frontier"
+slot_class = "subscription"
+min_jitter_ms = 800
+adapter_program = "sh"
+adapter_args = ["adapters/codex_adapter.sh"]
+profile_dir = "~/.codex"
+context_window_tokens = 200000
+capabilities = ["coding", "reasoning", "architecture", "local_shell"]
+max_concurrency = 1
+priority_reserve_pct = 20
+soft_window_hours = 5
+soft_window_max_tokens = 400000
+
+[[slots]]
+id = "antigravity-local"
+vendor = "antigravity"
+model_tier = "frontier"
+slot_class = "subscription"
+min_jitter_ms = 800
+adapter_program = "sh"
+adapter_args = ["adapters/agy_adapter.sh"]
+profile_dir = "~/.gemini/antigravity"
+context_window_tokens = 256000
+capabilities = ["coding", "investigate", "verify", "local_shell", "browser_runtime"]
+max_concurrency = 2
+priority_reserve_pct = 20
+soft_window_hours = 5
+soft_window_max_tokens = 500000
+
+# --- Cloud Gemini Slot (HTTPS-only, ZERO local execution permissions -> ideal isolated reviewer/researcher) ---
+# Note: you can alternatively swap adapter_program="sh" + adapter_args=["adapters/gemini_cli_adapter.sh"]
+# to use the locally installed `gemini` CLI in read-only `--approval-mode plan`.
+
+[[slots]]
+id = "gemini-cloud"
+vendor = "google"
+model_tier = "frontier"
+slot_class = "api_payg"
+adapter_program = "python3"
+adapter_args = ["adapters/gemini_cloud_adapter.py"]
+context_window_tokens = 1000000
+capabilities = ["long_context", "investigate", "review", "ambiguity", "cloud_patch_proposal"]
+max_concurrency = 6
+priority_reserve_pct = 15
+soft_window_hours = 24
+soft_window_max_tokens = 2000000
+
+# --- Role Policies (Auto Affinity + Human Pin + Cloud Isolated Review) ---
+
+[roles.investigate]
+mode = "auto"
+allow_subscription_slots = false
+allow_downgrade = true
+required_tier = "standard"
+prefer = ["gemini-cloud", "antigravity-local"]
+
+[roles.repro]
+mode = "auto"
+allow_subscription_slots = true
+allow_downgrade = true
+required_tier = "standard"
+prefer = ["antigravity-local", "codex-local"]
+
+[roles.implement]
+mode = "pin"
+pin = "openai"
+failover_mode = "peer_tier_failover" # peer_tier_failover | strict_wait
+allow_subscription_slots = true
+allow_downgrade = false
+required_tier = "frontier"
+prefer = ["codex-local", "antigravity-local"]
+
+[roles.ambiguity_hunter]
+mode = "auto"
+allow_subscription_slots = true
+allow_downgrade = false
+required_tier = "frontier"
+avoid_same_vendor_as = "implement"
+prefer = ["gemini-cloud", "antigravity-local"]
+
+[roles.verifier_design]
+mode = "auto"
+allow_subscription_slots = true
+allow_downgrade = false
+required_tier = "frontier"
+avoid_same_vendor_as = "implement"
+prefer = ["gemini-cloud", "antigravity-local"]
+
+[roles.semantic_review]
+mode = "auto"
+allow_subscription_slots = true
+allow_downgrade = false
+required_tier = "frontier"
+avoid_same_vendor_as = "implement"
+prefer = ["gemini-cloud", "antigravity-local"]
