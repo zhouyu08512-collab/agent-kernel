@@ -147,9 +147,15 @@ flowchart TD
 
 1. **阶段 A（v0.1 + Hardened v0.2 + v0.3 — 已完成可运行内核与测试）**
    * 单仓/多账号任务与交付协议、SQLite WAL (`BEGIN IMMEDIATE`) + PostgreSQL 双存储、独立组合树验证与防作弊门禁、幂等 `EffectBroker`、多平台账号额度路由与 `DirtyWip` 隔离检查点交接、三端权限分层闭环及双层 `.md` 规范。
-2. **阶段 B（v0.4 — 便携开源分发、真机多会话并行 `run-swarm` 与实证闭环）**
-   * **非商业免费 + 商业双许可与零路径绑定分发（已落地）**：采用 `PolyForm Noncommercial License 1.0.0` + `COMMERCIAL_LICENSE.md`，内置 `agent-kernel setup` 自动探测本机 CLI/API 并释放嵌入式适配器、策略与 `~/.config/agent-kernel/providers.toml`；分层解析 `--config` → 仓内 `.agent-kernel/providers.toml` → 全局 `~/.config/agent-kernel/providers.toml`，让任何 GitHub 拉取者在现有或新项目上开箱即用；
-   * **真实多平台并行 DAG 调度 `run-swarm`（已落地）**：通过 `RoutedSwarmWorker` 将 `SwarmScheduler::run_dag` + `FactBus` 接入真实 `FailoverExecutor` 与 `QuotaLedger`，支持 `--slice` 并发切片与 `--plan` JSON/TOML DAG 定义、槽位并发背压重试、自动 `Combiner` 合成、独立验证、`avoid_vendor` 异构 `SemanticReview` 以及交付分支 `ak/<task_id>`；
-   * **后续演进**：独立常驻守护进程 `agent-kerneld` + 只读/提单 MCP 转发桥（UDS 监听 + 控权令牌 + 系统弹窗唤醒）、12–20 真实历史任务对照试点与两级约束棘轮引擎（Ratchet Engine）。
-3. **阶段 C（v1.0+ — 大规模吞吐演进）**
-   * 当实测数据表明仓库检出、索引或 CI 成为主要耗时瓶颈时，基于已解耦的 `GitWorkspaceManager` 接口平滑引入 **Jujutsu (`jj`)**、稀疏/虚拟文件系统（`EdenFS` 思路）及 **Server-Centric Derived Data（如 `Scion` 派生证据缓存）** 与高吞吐风险分级合入网关——**上层任务、证据、授权与额度协议保持零推翻兼容**。
+2. **阶段 B（v0.4 → v0.5a：便携开源分发、真机多会话并行与实时人机协同闭环）**
+   * **非商业免费 + 商业双许可与零路径绑定分发（v0.4 已落地）**：采用 `PolyForm Noncommercial License 1.0.0` + `COMMERCIAL_LICENSE.md`，内置 `agent-kernel setup` 自动探测本机 CLI/API 并释放嵌入式适配器、策略与 `~/.config/agent-kernel/providers.toml`；分层解析 `--config` → 仓内 `.agent-kernel/providers.toml` → 全局 `~/.config/agent-kernel/providers.toml`，让任何 GitHub 拉取者在现有或新项目上开箱即用；
+   * **真实多平台并行 DAG 调度 `run-swarm`（v0.4 已落地）**：通过 `RoutedSwarmWorker` 将 `SwarmScheduler::run_dag` + `FactBus` 接入真实 `FailoverExecutor` 与 `QuotaLedger`，支持 `--slice` 并发切片与 `--plan` JSON/TOML DAG 定义、槽位并发背压重试、自动 `Combiner` 合成、独立验证、`avoid_vendor` 异构 `SemanticReview` 以及交付分支 `ak/<task_id>`；
+   * **v0.5a 紧接着落地的五大实战工程能力**：
+     - **官方真实额度实时同步（`REQ-007`）**：通过 `agy usage` 与 Codex rollout `token_count.rate_limits` 精准同步 5h / Weekly 双窗口与 `resets_at` 重置，彻底消灭假性卡死；
+     - **无感平滑升级协议（`REQ-010`）**：Expand-Only 数据库迁移、升级前自动 `.bak` 备份、配置文件热同步，保障进行中的老项目零破坏升级；
+     - **实时过程透明化 + 即时前端/设计稿预览 + 双向协同（`REQ-009`, `REQ-013`）**：实时事件流、`agent-kernel watch`、零依赖本地控制台 `agent-kernel ui`，每轮自动产出 Round Digest 与前端/设计图直达预览链接，支持 `pause` / `inject-note` / `accept-current`；
+     - **边际收敛控制器（`REQ-014`）**：`P0 / P1 / P2` 审查分级与收益递减停手刹车，把“够好了就签收”的决定权还给人类；
+     - **后台静默飞行黑匣子（`REQ-008`, `REQ-011`）**：`< 20 KB` 脱敏 `flight-<task_id>.json`、`bundle-report` 一键打包、以及失败必导出 `HANDOFF.md` / `AUDIT_REPORT.md` / `ak/<task_id>-wip`。
+3. **阶段 C（v0.6 → v1.0+ — 面向未来 50 年的开放标准与复利进化基础设施）**
+   * **v0.6 复利进化闭环**：实时共享契约黑板（`REQ-015` `--contract-first` 事前消除跨切片漂移）、可插拔 0-Token **Verifier Packs**（`REQ-016` 把社区高频 Bug 沉淀成永久机器免疫规则），以及社区黑匣子聚类 + 自托管进化流水线（`evolve analyze` → Red-Green 回归锁死 → 防退化基准门禁）；
+   * **v1.0+ 50 年不朽标准**：发布语言与模型无关的开放协议 **AKP v1**（`REQ-018`，标准化 `IntentRev`、`ContractSnapshot`、`CandidateRef`、`EvidenceAttestation`、`EffectIntent`、`FlightTrace`）、抽离纯代码依赖的通用内容寻址 **`WorkspaceProvider` 接口**（`REQ-017`，无缝支持 `jj`、硬件/PCB/3D/视频等多模态资产）、以及物理隔离放行权与机器可验 **`Signed Proof Bundle`**（`REQ-019`）。

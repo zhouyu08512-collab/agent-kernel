@@ -64,3 +64,41 @@
 ### REQ-012：对话需求与重要 Bug 永久文档沉淀机制
 - **状态**：`Done`（持续执行规范）
 - **规则**：本系统自身仓库与使用本系统维护的项目，在每轮对话出现的新核心需求、架构决策与实测 Bug，均必须同步更新到对应 Markdown 台账（`docs/REQUIREMENTS.md`、`docs/BUGLOG.md`），并与具体测试/代码提交绑定，防止同类故障重复出现。
+
+---
+
+## 三、50 年架构演进与人类可视化协同需求（v0.5a → v1.0+）
+
+### REQ-013：每轮人类可读产物摘要（Round Digest）与前端/设计稿即时预览（Live Artifact Preview）
+- **状态**：`Planned v0.5a`（高优先级）
+- **背景与痛点**：多轮收敛期间（如审查分数 `0.48 → 0.72 → 0.80` 推进），系统如果只吐出抽象得分和内部文件数，人类无法一眼看清这一轮到底新增/改好了什么，更无法直接体验或查看前端原型（`index.html`）和设计图，存在高额“方向跑偏盲跑”风险（详见 [BUG-009](./BUGLOG.md#bug-009)）。
+- **详细要求**：
+  1. **每轮增量摘要（Round Digest）**：每次合成与验收后自动输出人类可读摘要——新增/修改文件分组列表、相比上一轮已修复的 P0/P1、以及当前剩余待决项；
+  2. **即时本地静态预览（Live Artifact Preview）**：只要当前合成树产出包含 HTML/前端原型（如 `index.html`）、SVG/图片/设计稿或 Markdown/Mermaid 文档，`agent-kernel ui` 与控制台自动挂载当前合成树静态预览路由（如 `http://127.0.0.1:<port>/preview/<task_id>/...`），让人类在第 1 轮就能点开直接操作界面和审阅设计图，10 秒决定纠偏或放行。
+
+### REQ-014：边际收敛控制器与 P0/P1/P2 分级门禁（Convergence Governor）
+- **状态**：`Planned v0.5a`
+- **详细要求**：
+  1. **三级严重度分级**：语义审查将问题严格分为 `P0`（安全风险/数据损坏/测试失败/硬契约破坏，必须拦）、`P1`（主路径功能缺口）、`P2`（风格与边界微观精修建议，默认不阻断放行）；
+  2. **收益递减刹车**：当 `P0 = 0`、硬测试全绿，且得分增量进入收益递减区（如 `Δscore < 阈值` 或达到预算/轮次阈值）时自动停手询问人类——「已达可交付线（附 P2 清单），立即签收 `ak/<task_id>` 还是追加 1 轮精修？」，杜绝后期为微观细节烧穿周限额（详见 [BUG-010](./BUGLOG.md#bug-010)）。
+
+### REQ-015：实时共享契约黑板（Typed Contract Blackboard）
+- **状态**：`Planned v0.6`
+- **详细要求**：内核维护带版本号的 `ContractSnapshot`，通过 `--contract-first` 事前冻结或 `FactBus` 实时同步跨模块命名、哈希规则、时间模型、Error Code 与 Schema 契约，把跨切片对齐从“事后返工多轮”压成“事前零冲突”。
+
+### REQ-016：可执行的经验棘轮与社区验证器插件（Executable Verifier Packs）
+- **状态**：`Planned v0.6`
+- **详细要求**：将真实踩过的共性高危坑（如 JSON Schema Draft 2020-12 `oneOf(number, integer)` 重叠、DOM 根容器事件冒泡、跳过标签注入、静态构建检查等）沉淀为独立可插拔的 0-Token、毫秒级确定性验证器插件，供本地项目与开源社区积累复用。
+
+### REQ-017：通用内容寻址工作区抽象（`WorkspaceProvider` Trait）
+- **状态**：`Planned v1.0+`
+- **详细要求**：将 `GitWorkspaceManager` 进一步抽象为通用的 `WorkspaceProvider` 接口，使微内核核心层只依赖内容哈希（Content Digest）+ Diff 摘要 + 验证证据，未来可无痛扩展到 `Jujutsu (jj)`、数据库分支、容器快照，以及 PCB/3D/视频/设计稿等多模态工程资产。
+
+### REQ-018：语言与厂商无关的开放协议标准（AKP v1: Agent Kernel Protocol）
+- **状态**：`Planned v1.0+`
+- **详细要求**：定义极简、向后兼容的 6 个核心开放协议对象（`IntentRev`、`ContractSnapshot`、`CandidateRef`、`EvidenceAttestation`、`EffectIntent`、`FlightTrace`，均带 `schema_version`），让模型 CLI 适配器、Verifier Packs、UI 控制台在未来数十年随技术换代热插拔，而核心任务与证据资产永久保真。
+
+### REQ-019：人类主权隔离与可验交付证明（Signed Proof Bundle）
+- **状态**：`Planned v1.0+`
+- **详细要求**：任何外部 AI 仅拥有“提交候选/提议动作”权限，物理隔离放行权与不可逆外部执行权以防提示词注入越权；每次通过门禁的 `ak/<task_id>` 自动打包不可篡改的机器可验证明 `Proof Bundle`（含原话哈希、基线/候选哈希、独立检查器版本哈希与结果、异构审查摘要与人类审批签名），作为企业审计与商业授权的核心能力。
+
