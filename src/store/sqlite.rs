@@ -1,8 +1,10 @@
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
@@ -15,14 +17,72 @@ use crate::store::KernelStore;
 
 const MIGRATION_SQL: &str = include_str!("../../migrations/sqlite/001_init.sql");
 const MIGRATION_002_SQL: &str = include_str!("../../migrations/sqlite/002_quota_router.sql");
+const MIGRATION_003_SQL: &str =
+    include_str!("../../migrations/sqlite/003_v05_real_quota_and_live.sql");
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Pending,
+    Approved,
+    NotApplicable,
+}
+
+impl GateStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::NotApplicable => "not_applicable",
+        }
+    }
+
+    pub fn from_str_checked(s: &str) -> Result<Self> {
+        match s {
+            "pending" => Ok(Self::Pending),
+            "approved" => Ok(Self::Approved),
+            "not_applicable" => Ok(Self::NotApplicable),
+            other => Err(KernelError::StoreError(format!(
+                "unknown gate status '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskGateRecord {
+    pub task_id: String,
+    pub gate_name: String,
+    pub status: GateStatus,
+    pub version: i64,
+    pub note: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlCommandRecord {
+    pub id: String,
+    pub task_id: String,
+    pub command_type: String,
+    pub payload: Option<String>,
+    pub consumed: bool,
+    pub created_at: DateTime<Utc>,
+}
 
 #[derive(Clone)]
 pub struct SqliteStore {
     pool: SqlitePool,
+    db_path: Option<PathBuf>,
 }
 
 impl SqliteStore {
     pub async fn connect(database_url: &str) -> Result<Self> {
+        let db_path = database_url
+            .strip_prefix("sqlite://")
+            .and_then(|rest| rest.split('?').next())
+            .filter(|p| !p.is_empty() && *p != ":memory:")
+            .map(PathBuf::from);
+
         let opts = SqliteConnectOptions::from_str(database_url)
             .map_err(|e| KernelError::StoreError(e.to_string()))?
             .create_if_missing(true)
@@ -36,11 +96,143 @@ impl SqliteStore {
             .await
             .map_err(|e| KernelError::StoreError(e.to_string()))?;
 
-        Ok(Self { pool })
+        Ok(Self { pool, db_path })
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn db_path(&self) -> Option<&PathBuf> {
+        self.db_path.as_ref()
+    }
+
+    pub async fn set_task_gate(
+        &self,
+        task_id: &str,
+        gate_name: &str,
+        status: GateStatus,
+        version: i64,
+        note: Option<&str>,
+    ) -> Result<TaskGateRecord> {
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        sqlx::query(
+            "INSERT INTO task_gates (task_id, gate_name, status, version, note, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(task_id, gate_name) DO UPDATE SET
+                status = excluded.status,
+                version = excluded.version,
+                note = excluded.note,
+                updated_at = excluded.updated_at",
+        )
+        .bind(task_id)
+        .bind(gate_name)
+        .bind(status.as_str())
+        .bind(version)
+        .bind(note)
+        .bind(&now_s)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        Ok(TaskGateRecord {
+            task_id: task_id.to_string(),
+            gate_name: gate_name.to_string(),
+            status,
+            version,
+            note: note.map(str::to_string),
+            updated_at: now,
+        })
+    }
+
+    pub async fn list_task_gates(&self, task_id: &str) -> Result<Vec<TaskGateRecord>> {
+        let rows = sqlx::query("SELECT * FROM task_gates WHERE task_id = ? ORDER BY gate_name ASC")
+            .bind(task_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let st_s: String = row.get("status");
+            let upd_s: String = row.get("updated_at");
+            out.push(TaskGateRecord {
+                task_id: row.get("task_id"),
+                gate_name: row.get("gate_name"),
+                status: GateStatus::from_str_checked(&st_s)?,
+                version: row.get("version"),
+                note: row.get("note"),
+                updated_at: parse_dt(&upd_s)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub async fn enqueue_control_command(
+        &self,
+        task_id: &str,
+        command_type: &str,
+        payload: Option<&str>,
+    ) -> Result<ControlCommandRecord> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let now_s = now.to_rfc3339();
+        sqlx::query(
+            "INSERT INTO task_control_commands (id, task_id, command_type, payload, consumed, created_at)
+             VALUES (?, ?, ?, ?, 0, ?)",
+        )
+        .bind(&id)
+        .bind(task_id)
+        .bind(command_type)
+        .bind(payload)
+        .bind(&now_s)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        Ok(ControlCommandRecord {
+            id,
+            task_id: task_id.to_string(),
+            command_type: command_type.to_string(),
+            payload: payload.map(str::to_string),
+            consumed: false,
+            created_at: now,
+        })
+    }
+
+    pub async fn consume_control_commands(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<ControlCommandRecord>> {
+        let rows = sqlx::query(
+            "SELECT * FROM task_control_commands
+             WHERE task_id = ? AND consumed = 0
+             ORDER BY created_at ASC",
+        )
+        .bind(task_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx)?;
+        if rows.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: String = row.get("id");
+            let created_s: String = row.get("created_at");
+            out.push(ControlCommandRecord {
+                id: id.clone(),
+                task_id: row.get("task_id"),
+                command_type: row.get("command_type"),
+                payload: row.get("payload"),
+                consumed: true,
+                created_at: parse_dt(&created_s)?,
+            });
+            sqlx::query("UPDATE task_control_commands SET consumed = 1 WHERE id = ?")
+                .bind(&id)
+                .execute(&self.pool)
+                .await
+                .map_err(map_sqlx)?;
+        }
+        Ok(out)
     }
 }
 
@@ -204,11 +396,44 @@ fn map_sqlx(err: sqlx::Error) -> KernelError {
 #[async_trait]
 impl KernelStore for SqliteStore {
     async fn migrate(&self) -> Result<()> {
+        if let Some(ref db_file) = self.db_path {
+            if db_file.exists() {
+                let has_slots: bool = sqlx::query_scalar(
+                    "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='provider_slots'",
+                )
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(false);
+                let has_live_quota: bool = sqlx::query_scalar(
+                    "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='slot_live_quota'",
+                )
+                .fetch_one(&self.pool)
+                .await
+                .unwrap_or(false);
+                if has_slots && !has_live_quota {
+                    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                        .execute(&self.pool)
+                        .await;
+                    let bak_name = format!(
+                        "{}.bak-v04-{}",
+                        db_file.display(),
+                        Utc::now().format("%Y%m%d%H%M%S")
+                    );
+                    tokio::fs::copy(db_file, &bak_name)
+                        .await
+                        .map_err(|e| KernelError::StoreError(format!("backup v0.4 db: {e}")))?;
+                }
+            }
+        }
         sqlx::raw_sql(MIGRATION_SQL)
             .execute(&self.pool)
             .await
             .map_err(map_sqlx)?;
         sqlx::raw_sql(MIGRATION_002_SQL)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        sqlx::raw_sql(MIGRATION_003_SQL)
             .execute(&self.pool)
             .await
             .map_err(map_sqlx)?;

@@ -1,4 +1,4 @@
-# `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.4)
+# `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.5a)
 
 > 完整技术架构分析、设计渊源、三端权限分工、双层 `.md` 规范与演进路线图请见：[ARCHITECTURE.md](./ARCHITECTURE.md)。
 >
@@ -13,7 +13,7 @@
 
 `agent-kernel` 是一个用 Rust 编写的极薄 Agent 运行时微内核：把**无上限并行探索与多平台算力**完全还给外部 Agent 与模型，把**租约 Fencing、需求/基线级联失效、组合树独立验收与防作弊门禁、Git CAS 合入、物理隔离幂等外部事务、多账号额度路由与防雪崩熔断、以及云端大脑/本地机械手桥接**锁死在强类型内核与事务存储里。
 
-## 核心能力总览（v0.1 → v0.4）
+## 核心能力总览（v0.1 → v0.5a）
 
 1. **零上限并发 DAG 调度与真实多会话联动（`src/scheduler.rs`, `src/swarm_runner.rs`, `src/fact_bus.rs`）**
    - `agent-kernel run-swarm` 将 `SwarmScheduler::run_dag` 直接接到真实多平台 CLI 槽位上：依赖就绪子任务不设并发上限，同时拉起多个 Antigravity / Codex / Gemini 会话并行执行，并通过 `FactBus` 实时抢占剪枝。
@@ -118,21 +118,33 @@ agent-kernel run-swarm \
 - **过程与交付物全部可见**：
   - **客户端会话**：[adapters/codex_adapter.sh](./adapters/codex_adapter.sh) 默认不传 `--ephemeral`（仅当 `CODEX_EPHEMERAL=1` 时启用），每次派发给 `codex-local` 的会话都会留在 Codex 客户端的「最近」或对应项目列表；[adapters/agy_adapter.sh](./adapters/agy_adapter.sh) 同样会记录真实的 `agy conversation_id`。
   - **独立交付分支**：默认生成 `ak/<task_id>`（加 `--land-main` 且 Release Gate 全绿时才 CAS 合入主分支）；随时用 `git diff main..ak/<task_id>` 审阅全部合并后的改动。
-  - **结构化留痕报告**：每次执行都在 `<repo>/.agent-kernel/reports/` 生成最新 `HANDOFF.md` 与 `AUDIT_REPORT.md`，完整 JSONL 日志在 `<repo>/.agent-kernel/logs/<task_id>/`。
+  - **结构化留痕报告与飞行黑匣子**：每次执行（包括门禁打回时生成 `ak/<task_id>-wip`）都在 `<repo>/.agent-kernel/reports/` 生成 `HANDOFF.md` 与 `AUDIT_REPORT.md`，在 `<repo>/.agent-kernel/telemetry/flight-<task_id>.json` 记录脱敏诊断；运行 `agent-kernel bundle-report --repo <repo>` 可打包 `<20KB` 分享包。
+  - **实时过程看板与异源安全预览**：执行期间可用 `agent-kernel watch --repo <repo>` 查看实时进度，或用 `agent-kernel ui --repo <repo>` 启动双端口物理隔离的控制台（Control Token 鉴权）与只读产物预览（独立端口 + 严格 CSP）。
+  - **真实 5h / Weekly 额度同步与无感升级**：`run-live` / `run-swarm` / `quota --sync` 自动通过 `agy usage` 与 Codex rollout `rate_limits` 同步真实水位与重置时间，老版本 `.agent-kernel/kernel.db` 在升级迁移前自动生成 `.bak-v04-*` 备份并热同步配置。
   - **开启第三平台 Gemini（可选）**：执行 `export GEMINI_API_KEY=...` 后重跑 `agent-kernel setup --force`，即可自动启用 `gemini-cloud`。
 
 ## 本地测试与常用辅助命令
 
 ```bash
-# 查看所有本地工具探测状态
+# 查看所有本地工具探测状态 / 自检与自动修复
 cargo run -- detect
+agent-kernel doctor --repo /path/to/your-project --fix
 
-# 运行内建 DAG + 故障注入 + 交接端到端 Demo
+# 同步并查看真实官方 5h 与 Weekly 剩余额度
+agent-kernel quota --db sqlite:///path/to/your-project/.agent-kernel/kernel.db --sync
+
+# 实时终端看板 & 双端口隔离控制/预览面板
+agent-kernel watch --repo /path/to/your-project
+agent-kernel ui --repo /path/to/your-project
+
+# 打包 <20KB 脱敏飞行诊断包 / 聚类历史摩擦热点
+agent-kernel bundle-report --repo /path/to/your-project
+agent-kernel evolve-analyze --dir /path/to/your-project/.agent-kernel/telemetry
+
+# 使用参考锚点跑多会话并行 Swarm
+agent-kernel run-swarm --repo /path/to/your-project --goal "..." --must-have "主流程真实可运行" --ref-image ./ref.png
+
+# 运行内建 DAG + 故障注入 + 交接端到端 Demo 与全部回归测试
 cargo run -- demo
-
-# 查看多平台实时额度与健康水位
-agent-kernel quota --db sqlite:///path/to/your-project/.agent-kernel/kernel.db
-
-# 运行全部静态与集成验证
 cargo test -- --nocapture
 ```

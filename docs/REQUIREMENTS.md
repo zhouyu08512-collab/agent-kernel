@@ -20,7 +20,7 @@
 ## 二、规划与进行中需求（v0.5a / v0.5b — 面向全网最好体验）
 
 ### REQ-007：官方真实额度实时同步（Real Quota Truth Sync）
-- **状态**：`Planned v0.5a`（最高优先级）
+- **状态**：`Done`（v0.5a 已落地，详见 [quota_sync.rs](../src/quota_sync.rs)）
 - **背景与痛点**：仅靠 `kernel.db` 本地单调累加原始 token，既不知道官方 5 小时 / 每周重置时间（`resets_at`），也感知不到用户手动重置/官方周期重置/购买补充额度或客户端外消耗，还会把高命中的 `cached_tokens` 误算进窗口上限导致假性卡死（详见 [BUG-004](./BUGLOG.md#bug-004)）。
 - **详细要求**：
   1. **Antigravity 真实水位探针**：调用本机 `agy usage`（解析 `Five Hour Limit Remaining`、`Weekly Limit Remaining` 及各自重置时间，区分模型组如 `Gemini Models` / `Claude and GPT models`）。
@@ -30,14 +30,14 @@
 - **验收标准**：对比本机 `agy usage`、Codex 最新 rollout `rate_limits` 与 `agent-kernel quota --sync` 输出完全一致；构造“旧估算已 100% 用尽但已跨 `resets_at` 或真实剩余 67%”测试场景，路由自动恢复为可用且不阻塞派单。
 
 ### REQ-008：后台静默「飞行黑匣子」与证据驱动无限进化引擎
-- **状态**：`Planned v0.5a / v0.5b`
+- **状态**：`Done (v0.5a 黑匣子/打包/聚类)` / `Planned v0.6 (自托管 PR 自动化)`
 - **详细要求**：
   1. **每次运行必落盘 `< 20 KB` 脱敏飞行黑匣子**：无论成功、失败、配额阻塞或审查打回，后台静默写入 `.agent-kernel/telemetry/flight-<task_id>.json` 并追加摘要到 `~/.config/agent-kernel/flight-index.jsonl`。严禁包含任何业务源码、diff、用户原话、本机路径用户名或凭证。
   2. **结构化摩擦码（Friction Codes）**：自动归因 `QUOTA_REAL_429`、`QUOTA_SOFT_CAP_FALSE_BLOCK`、`CONFIG_DB_DRIFT`、`ADAPTER_EMPTY_RESPONSE`、`CROSS_SLICE_SCHEMA_DRIFT`、`SEMANTIC_REVIEW_REJECT`、`COMBINER_MERGE_CONFLICT`、`ANTI_GAMING_BLOCK`、`WATCHDOG_STALL` 等，同时记录分阶段耗时与缓存命中率。
   3. **一键上传与社区进化流水线**：提供 `agent-kernel bundle-report`（聚合成单个 `< 20 KB` 审阅包供直接上传 Issue）与 `agent-kernel evolve analyze`（从本地或社区 `flight-report` Issue 聚类 Top 瓶颈 → 用 `agent-kernel` 自己写 Red 回归测试 + 修补 → 全量历史回归 + 基准测试防退化门禁通过后方可生成 PR）。
 
 ### REQ-009：实时过程透明化与双向协同控制台
-- **状态**：`Planned v0.5a`
+- **状态**：`Done`（v0.5a 已落地 `live_ui.rs` + `watch` + 双端口隔离 `ui` + `control`）
 - **背景与痛点**：长耗时多 Agent 任务期间，外层宿主的折叠视图只显示 `Working`，用户无法判断是否卡死、各切片正在改哪些文件、以及中途是否跑偏。
 - **详细要求**：
   1. **统一实时语义事件流**：所有关键阶段（`DAGSpawned`、`SubtaskStarted`、`ProgressNote`、`FilesTouched`、`TokenHeartbeat`、`CombinerResult`、`VerifierResult`、`SemanticReviewVerdict`、`RepairRoundStarted`）实时写入 `<repo>/.agent-kernel/live/<task_id>.events.jsonl`（同时维护最新状态快照 `live/current.json`）。
@@ -47,7 +47,7 @@
   3. **双向人机协同控制**：支持在不杀停整个系统或干净收口的前提下 **暂停任务（`pause`）**、**向运行中/下一轮注入人工纠偏（`inject-note`）**，或对已过硬测试但仍有低风险建议项的候选执行 **见好就收（`accept-current` 生成 `ak/<task_id>`）**。
 
 ### REQ-010：无感平滑升级协议（Zero-Disruption Upgrade）
-- **状态**：`Planned v0.5a`
+- **状态**：`Done`（v0.5a 已落地 Expand-Only 003 迁移 + 升级前自动 `.bak-v04-*` 备份 + `sync_slot_config` 热同步）
 - **详细要求**：当用户已用旧版（如 v0.4）在项目运行到一半时升级 `agent-kernel` 二进制：
   1. **只增不毁数据库迁移（Expand-Only Migrations）**：所有新表与新列必须带默认值或可空，严禁 `DROP`、`RENAME` 已有列或破坏现有 `tasks` / `candidates` / `verifications` / `provider_slots` 行记录。
   2. **升级前自动无感快照**：检测到数据库迁移版本号升高时，先在同目录静默备份 `.agent-kernel/kernel.db.bak-v<old>-<ts>` 再执行迁移。

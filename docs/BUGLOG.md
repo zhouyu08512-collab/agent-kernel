@@ -7,7 +7,7 @@
 ## 一、待解决缺陷（Open — 纳入 v0.5 优先修复）
 
 ### BUG-004：`codex-local` / `antigravity-local` 本地估算额度与官方真实剩余额度严重失真（缺重置时间与周限额）
-- **状态**：`Open` → **计划于 v0.5a 彻底修复（最高优先级）**
+- **状态**：`Fixed`（v0.5a，详见 `src/quota_sync.rs`、`tests/v05_upgrade_quota_and_security.rs`）
 - **发现时间**：2026-12-09
 - **实测证据**：
   1. 在真实大型项目第 5 轮 `run-swarm`（`task-6150ca6c`）收口时，`agent-kernel` 因本地 `kernel.db` 累计值触及 19% 预留线而阻断并被迫连续调高 `soft_window_max_tokens` 至 `16,000,000`；
@@ -29,7 +29,7 @@
 ---
 
 ### BUG-005：更新 `providers.toml` 参数后，已存在项目的 `kernel.db` 不热同步导致继续沿用旧配额/并发限制
-- **状态**：`Open` → **计划于 v0.5a 修复（REQ-010）**
+- **状态**：`Fixed`（v0.5a，通过 `sync_slot_config` + `doctor --fix` 修复）
 - **发现时间**：2026-12-09
 - **根因分析**：`run_live_multi_platform` 与 `run_swarm_live` 启动时采用 `if store.get_slot(&slot.slot_id).await.is_err() { store.upsert_slot(slot).await?; }`，只要 DB 里已有槽位记录，用户后续调大配额或修改 `max_concurrency`、`adapter_args` 均不会生效。
 - **永久解决方案**：实现配额与配置参数的热同步更新（更新配额上限、并发数、适配器参数与能力标签），同时严格保留实测窗口用量与真实水位状态；并在飞行黑匣子中记录 `CONFIG_DB_DRIFT`。
@@ -37,7 +37,7 @@
 ---
 
 ### BUG-006：`SemanticReview` 拒绝或门禁失败时直接退出码 1，未自动保存 `HANDOFF.md` / `AUDIT_REPORT.md` 与 `ak/<task_id>-wip` 分支
-- **状态**：`Open` → **计划于 v0.5a 修复（REQ-011）**
+- **状态**：`Fixed`（v0.5a，失败时强制落盘 `ak/<task_id>-wip`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-<task_id>.json`）
 - **发现时间**：2026-12-09（`task-c3de12f9` 实测发现）
 - **根因分析**：`run_swarm_live` 与 `run_live_multi_platform` 在 `anyhow::ensure!(gate.passed, ...)` 处直接提前返回错误，导致后续导出报告与打分支代码未执行，大量高质量中间产出停留在 `.agent-kernel/worktrees/*-combine/` 中。
 - **永久解决方案**：门禁失败前强制保存隔离分支 `ak/<task_id>-wip`、导出 `HANDOFF.md` + `AUDIT_REPORT.md` + `flight-<task_id>.json`，再按结果决定进入有界修复轮或返回非零状态。
@@ -45,7 +45,7 @@
 ---
 
 ### BUG-007：多切片长任务执行期间过程不透明，宿主 UI 仅显示 `Working` 导致无法区分正常思考、排队背压还是技术故障
-- **状态**：`Open` → **计划于 v0.5a 修复（REQ-009）**
+- **状态**：`Fixed`（v0.5a，已上线 `live/<task_id>.events.jsonl`、`agent-kernel watch`、`agent-kernel ui` 与 `agent-kernel control`）
 - **发现时间**：2026-12-09（实战多轮运行反馈）
 - **永久解决方案**：引入结构化实时事件流 `live/<task_id>.events.jsonl`、终端看板 `agent-kernel watch`、内嵌本地 Web 控制台 `agent-kernel ui`，以及 `pause` / `inject-note` / `accept-current` 协同控制命令。
 

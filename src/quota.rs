@@ -7,6 +7,7 @@ use sqlx::types::Json;
 use sqlx::Row;
 
 use crate::domain::{DistilledUnverified, KernelError, ModelTier, Result, TaskPriority, WipKind};
+use crate::quota_sync::{effective_remaining_pct, LiveQuotaTruth};
 use crate::store::postgres::PgStore;
 use crate::store::sqlite::SqliteStore;
 
@@ -76,6 +77,8 @@ pub struct SlotSnapshot {
     pub active_reserved_tokens: u64,
     pub effective_health: SlotHealth,
     pub headroom_pct: u8,
+    #[serde(default)]
+    pub live_quota: Option<LiveQuotaTruth>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,8 +103,12 @@ pub struct HandoffAuditRecord {
 #[async_trait]
 pub trait QuotaLedger: Send + Sync {
     async fn upsert_slot(&self, slot: &ProviderSlot) -> Result<()>;
+    /// Hot-syncs config/limit fields without overwriting runtime usage counters or cooldown state.
+    async fn sync_slot_config(&self, slot: &ProviderSlot) -> Result<()>;
     async fn get_slot(&self, slot_id: &str) -> Result<ProviderSlot>;
     async fn list_slot_snapshots(&self) -> Result<Vec<SlotSnapshot>>;
+    async fn upsert_live_quota(&self, truth: &LiveQuotaTruth) -> Result<()>;
+    async fn get_live_quota(&self, slot_id: &str) -> Result<Option<LiveQuotaTruth>>;
 
     #[allow(clippy::too_many_arguments)]
     async fn reserve_slot(
@@ -227,6 +234,29 @@ fn row_to_sqlite_handoff(row: &SqliteRow) -> Result<HandoffAuditRecord> {
     })
 }
 
+fn row_to_sqlite_live_quota(row: &SqliteRow) -> Result<LiveQuotaTruth> {
+    let p_res: Option<String> = row.get("primary_resets_at");
+    let s_res: Option<String> = row.get("secondary_resets_at");
+    let sync_s: String = row.get("synced_at");
+    let unlim_i: i64 = row.get("credits_unlimited");
+    Ok(LiveQuotaTruth {
+        slot_id: row.get("slot_id"),
+        source: row.get("source"),
+        primary_remaining_pct: row
+            .get::<Option<i64>, _>("primary_remaining_pct")
+            .map(|v| v.clamp(0, 100) as u8),
+        primary_resets_at: p_res.as_deref().map(parse_dt).transpose()?,
+        secondary_remaining_pct: row
+            .get::<Option<i64>, _>("secondary_remaining_pct")
+            .map(|v| v.clamp(0, 100) as u8),
+        secondary_resets_at: s_res.as_deref().map(parse_dt).transpose()?,
+        credits_balance: row.get("credits_balance"),
+        credits_unlimited: unlim_i != 0,
+        synced_at: parse_dt(&sync_s)?,
+        raw_note: row.get("raw_note"),
+    })
+}
+
 #[async_trait]
 impl QuotaLedger for SqliteStore {
     async fn upsert_slot(&self, slot: &ProviderSlot) -> Result<()> {
@@ -281,6 +311,97 @@ impl QuotaLedger for SqliteStore {
         Ok(())
     }
 
+    async fn sync_slot_config(&self, slot: &ProviderSlot) -> Result<()> {
+        let now_s = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO provider_slots (
+                slot_id, vendor, model_tier, slot_class_json, adapter_program, adapter_args_json,
+                profile_dir, context_window_tokens, capabilities_json, max_concurrency,
+                priority_reserve_pct, soft_window_hours, soft_window_max_tokens,
+                tokens_used_in_window, window_started_at, health_state_json, last_used_task_id, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(slot_id) DO UPDATE SET
+                vendor = excluded.vendor,
+                model_tier = excluded.model_tier,
+                slot_class_json = excluded.slot_class_json,
+                adapter_program = excluded.adapter_program,
+                adapter_args_json = excluded.adapter_args_json,
+                profile_dir = excluded.profile_dir,
+                context_window_tokens = excluded.context_window_tokens,
+                capabilities_json = excluded.capabilities_json,
+                max_concurrency = excluded.max_concurrency,
+                priority_reserve_pct = excluded.priority_reserve_pct,
+                soft_window_hours = excluded.soft_window_hours,
+                soft_window_max_tokens = excluded.soft_window_max_tokens,
+                updated_at = excluded.updated_at",
+        )
+        .bind(&slot.slot_id)
+        .bind(&slot.vendor)
+        .bind(slot.model_tier.as_str())
+        .bind(to_json(&slot.slot_class)?)
+        .bind(&slot.adapter_program)
+        .bind(to_json(&slot.adapter_args)?)
+        .bind(&slot.profile_dir)
+        .bind(slot.context_window_tokens as i64)
+        .bind(to_json(&slot.capabilities)?)
+        .bind(slot.max_concurrency as i64)
+        .bind(slot.priority_reserve_pct as i64)
+        .bind(slot.soft_window_hours as i64)
+        .bind(slot.soft_window_max_tokens as i64)
+        .bind(slot.tokens_used_in_window as i64)
+        .bind(slot.window_started_at.to_rfc3339())
+        .bind(to_json(&slot.health_state)?)
+        .bind(&slot.last_used_task_id)
+        .bind(&now_s)
+        .execute(self.pool())
+        .await
+        .map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn upsert_live_quota(&self, truth: &LiveQuotaTruth) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO slot_live_quota (
+                slot_id, source, primary_remaining_pct, primary_resets_at,
+                secondary_remaining_pct, secondary_resets_at,
+                credits_balance, credits_unlimited, synced_at, raw_note
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(slot_id) DO UPDATE SET
+                source = excluded.source,
+                primary_remaining_pct = excluded.primary_remaining_pct,
+                primary_resets_at = excluded.primary_resets_at,
+                secondary_remaining_pct = excluded.secondary_remaining_pct,
+                secondary_resets_at = excluded.secondary_resets_at,
+                credits_balance = excluded.credits_balance,
+                credits_unlimited = excluded.credits_unlimited,
+                synced_at = excluded.synced_at,
+                raw_note = excluded.raw_note",
+        )
+        .bind(&truth.slot_id)
+        .bind(&truth.source)
+        .bind(truth.primary_remaining_pct.map(i64::from))
+        .bind(truth.primary_resets_at.map(|dt| dt.to_rfc3339()))
+        .bind(truth.secondary_remaining_pct.map(i64::from))
+        .bind(truth.secondary_resets_at.map(|dt| dt.to_rfc3339()))
+        .bind(&truth.credits_balance)
+        .bind(i64::from(truth.credits_unlimited))
+        .bind(truth.synced_at.to_rfc3339())
+        .bind(&truth.raw_note)
+        .execute(self.pool())
+        .await
+        .map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn get_live_quota(&self, slot_id: &str) -> Result<Option<LiveQuotaTruth>> {
+        let row = sqlx::query("SELECT * FROM slot_live_quota WHERE slot_id = ?")
+            .bind(slot_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(map_sqlx)?;
+        row.as_ref().map(row_to_sqlite_live_quota).transpose()
+    }
+
     async fn get_slot(&self, slot_id: &str) -> Result<ProviderSlot> {
         let row = sqlx::query("SELECT * FROM provider_slots WHERE slot_id = ?")
             .bind(slot_id)
@@ -321,17 +442,24 @@ impl QuotaLedger for SqliteStore {
                 }
                 other => other.clone(),
             };
-            let headroom_pct = compute_headroom_pct(
-                slot.soft_window_max_tokens,
-                slot.tokens_used_in_window
-                    .saturating_add(active_reserved_tokens),
-            );
+            let live_quota = self.get_live_quota(&slot.slot_id).await?;
+            let headroom_pct = live_quota
+                .as_ref()
+                .and_then(|t| effective_remaining_pct(t, now))
+                .unwrap_or_else(|| {
+                    compute_headroom_pct(
+                        slot.soft_window_max_tokens,
+                        slot.tokens_used_in_window
+                            .saturating_add(active_reserved_tokens),
+                    )
+                });
             snapshots.push(SlotSnapshot {
                 slot,
                 active_reservations,
                 active_reserved_tokens,
                 effective_health,
                 headroom_pct,
+                live_quota,
             });
         }
         Ok(snapshots)
@@ -441,24 +569,50 @@ impl QuotaLedger for SqliteStore {
                 )));
             }
 
+            let live_row = sqlx::query("SELECT * FROM slot_live_quota WHERE slot_id = ?")
+                .bind(slot_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx)?;
+            let live_pct = live_row
+                .as_ref()
+                .map(row_to_sqlite_live_quota)
+                .transpose()?
+                .and_then(|t| effective_remaining_pct(&t, now));
+
             let projected = slot
                 .tokens_used_in_window
                 .saturating_add(active_est)
                 .saturating_add(estimated_tokens);
-            if projected > slot.soft_window_max_tokens {
-                return Err(KernelError::QuotaExhausted(format!(
-                    "slot '{slot_id}' window tokens exceeded ({projected} > {})",
-                    slot.soft_window_max_tokens
-                )));
-            }
+            if matches!(slot.slot_class, SlotClass::Subscription { .. }) && live_pct.is_some() {
+                let pct = live_pct.unwrap_or(0);
+                if pct == 0 {
+                    return Err(KernelError::QuotaExhausted(format!(
+                        "slot '{slot_id}' upstream live quota exhausted (0%)"
+                    )));
+                }
+                if pct < slot.priority_reserve_pct && priority != TaskPriority::P0Critical {
+                    return Err(KernelError::QuotaExhausted(format!(
+                        "slot '{slot_id}' upstream live headroom ({pct}%) below P0 reserve ({}%)",
+                        slot.priority_reserve_pct
+                    )));
+                }
+            } else {
+                if projected > slot.soft_window_max_tokens {
+                    return Err(KernelError::QuotaExhausted(format!(
+                        "slot '{slot_id}' window tokens exceeded ({projected} > {})",
+                        slot.soft_window_max_tokens
+                    )));
+                }
 
-            let headroom_after = compute_headroom_pct(slot.soft_window_max_tokens, projected);
-            if headroom_after < slot.priority_reserve_pct && priority != TaskPriority::P0Critical
-            {
-                return Err(KernelError::QuotaExhausted(format!(
-                    "slot '{slot_id}' headroom ({headroom_after}%) below P0 reserve ({}%)",
-                    slot.priority_reserve_pct
-                )));
+                let headroom_after = compute_headroom_pct(slot.soft_window_max_tokens, projected);
+                if headroom_after < slot.priority_reserve_pct && priority != TaskPriority::P0Critical
+                {
+                    return Err(KernelError::QuotaExhausted(format!(
+                        "slot '{slot_id}' headroom ({headroom_after}%) below P0 reserve ({}%)",
+                        slot.priority_reserve_pct
+                    )));
+                }
             }
 
             let reservation = QuotaReservation {
@@ -757,6 +911,25 @@ fn row_to_pg_handoff(row: &PgRow) -> Result<HandoffAuditRecord> {
     })
 }
 
+fn row_to_pg_live_quota(row: &PgRow) -> Result<LiveQuotaTruth> {
+    Ok(LiveQuotaTruth {
+        slot_id: row.get("slot_id"),
+        source: row.get("source"),
+        primary_remaining_pct: row
+            .get::<Option<i32>, _>("primary_remaining_pct")
+            .map(|v| v.clamp(0, 100) as u8),
+        primary_resets_at: row.get("primary_resets_at"),
+        secondary_remaining_pct: row
+            .get::<Option<i32>, _>("secondary_remaining_pct")
+            .map(|v| v.clamp(0, 100) as u8),
+        secondary_resets_at: row.get("secondary_resets_at"),
+        credits_balance: row.get("credits_balance"),
+        credits_unlimited: row.get("credits_unlimited"),
+        synced_at: row.get("synced_at"),
+        raw_note: row.get("raw_note"),
+    })
+}
+
 #[async_trait]
 impl QuotaLedger for PgStore {
     async fn upsert_slot(&self, slot: &ProviderSlot) -> Result<()> {
@@ -811,6 +984,97 @@ impl QuotaLedger for PgStore {
         Ok(())
     }
 
+    async fn sync_slot_config(&self, slot: &ProviderSlot) -> Result<()> {
+        let now = Utc::now();
+        sqlx::query(
+            "INSERT INTO provider_slots (
+                slot_id, vendor, model_tier, slot_class_json, adapter_program, adapter_args_json,
+                profile_dir, context_window_tokens, capabilities_json, max_concurrency,
+                priority_reserve_pct, soft_window_hours, soft_window_max_tokens,
+                tokens_used_in_window, window_started_at, health_state_json, last_used_task_id, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             ON CONFLICT(slot_id) DO UPDATE SET
+                vendor = EXCLUDED.vendor,
+                model_tier = EXCLUDED.model_tier,
+                slot_class_json = EXCLUDED.slot_class_json,
+                adapter_program = EXCLUDED.adapter_program,
+                adapter_args_json = EXCLUDED.adapter_args_json,
+                profile_dir = EXCLUDED.profile_dir,
+                context_window_tokens = EXCLUDED.context_window_tokens,
+                capabilities_json = EXCLUDED.capabilities_json,
+                max_concurrency = EXCLUDED.max_concurrency,
+                priority_reserve_pct = EXCLUDED.priority_reserve_pct,
+                soft_window_hours = EXCLUDED.soft_window_hours,
+                soft_window_max_tokens = EXCLUDED.soft_window_max_tokens,
+                updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&slot.slot_id)
+        .bind(&slot.vendor)
+        .bind(slot.model_tier.as_str())
+        .bind(Json(&slot.slot_class))
+        .bind(&slot.adapter_program)
+        .bind(Json(&slot.adapter_args))
+        .bind(&slot.profile_dir)
+        .bind(slot.context_window_tokens as i64)
+        .bind(Json(&slot.capabilities))
+        .bind(slot.max_concurrency as i64)
+        .bind(slot.priority_reserve_pct as i64)
+        .bind(slot.soft_window_hours as i64)
+        .bind(slot.soft_window_max_tokens as i64)
+        .bind(slot.tokens_used_in_window as i64)
+        .bind(slot.window_started_at)
+        .bind(Json(&slot.health_state))
+        .bind(&slot.last_used_task_id)
+        .bind(now)
+        .execute(self.pool())
+        .await
+        .map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn upsert_live_quota(&self, truth: &LiveQuotaTruth) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO slot_live_quota (
+                slot_id, source, primary_remaining_pct, primary_resets_at,
+                secondary_remaining_pct, secondary_resets_at,
+                credits_balance, credits_unlimited, synced_at, raw_note
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             ON CONFLICT(slot_id) DO UPDATE SET
+                source = EXCLUDED.source,
+                primary_remaining_pct = EXCLUDED.primary_remaining_pct,
+                primary_resets_at = EXCLUDED.primary_resets_at,
+                secondary_remaining_pct = EXCLUDED.secondary_remaining_pct,
+                secondary_resets_at = EXCLUDED.secondary_resets_at,
+                credits_balance = EXCLUDED.credits_balance,
+                credits_unlimited = EXCLUDED.credits_unlimited,
+                synced_at = EXCLUDED.synced_at,
+                raw_note = EXCLUDED.raw_note",
+        )
+        .bind(&truth.slot_id)
+        .bind(&truth.source)
+        .bind(truth.primary_remaining_pct.map(i32::from))
+        .bind(truth.primary_resets_at)
+        .bind(truth.secondary_remaining_pct.map(i32::from))
+        .bind(truth.secondary_resets_at)
+        .bind(&truth.credits_balance)
+        .bind(truth.credits_unlimited)
+        .bind(truth.synced_at)
+        .bind(&truth.raw_note)
+        .execute(self.pool())
+        .await
+        .map_err(map_sqlx)?;
+        Ok(())
+    }
+
+    async fn get_live_quota(&self, slot_id: &str) -> Result<Option<LiveQuotaTruth>> {
+        let row = sqlx::query("SELECT * FROM slot_live_quota WHERE slot_id = $1")
+            .bind(slot_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(map_sqlx)?;
+        row.as_ref().map(row_to_pg_live_quota).transpose()
+    }
+
     async fn get_slot(&self, slot_id: &str) -> Result<ProviderSlot> {
         let row = sqlx::query("SELECT * FROM provider_slots WHERE slot_id = $1")
             .bind(slot_id)
@@ -850,17 +1114,24 @@ impl QuotaLedger for PgStore {
                 }
                 other => other.clone(),
             };
-            let headroom_pct = compute_headroom_pct(
-                slot.soft_window_max_tokens,
-                slot.tokens_used_in_window
-                    .saturating_add(active_reserved_tokens),
-            );
+            let live_quota = self.get_live_quota(&slot.slot_id).await?;
+            let headroom_pct = live_quota
+                .as_ref()
+                .and_then(|t| effective_remaining_pct(t, now))
+                .unwrap_or_else(|| {
+                    compute_headroom_pct(
+                        slot.soft_window_max_tokens,
+                        slot.tokens_used_in_window
+                            .saturating_add(active_reserved_tokens),
+                    )
+                });
             snapshots.push(SlotSnapshot {
                 slot,
                 active_reservations,
                 active_reserved_tokens,
                 effective_health,
                 headroom_pct,
+                live_quota,
             });
         }
         Ok(snapshots)
@@ -959,23 +1230,49 @@ impl QuotaLedger for PgStore {
             )));
         }
 
+        let live_row = sqlx::query("SELECT * FROM slot_live_quota WHERE slot_id = $1")
+            .bind(slot_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(map_sqlx)?;
+        let live_pct = live_row
+            .as_ref()
+            .map(row_to_pg_live_quota)
+            .transpose()?
+            .and_then(|t| effective_remaining_pct(&t, now));
+
         let projected = slot
             .tokens_used_in_window
             .saturating_add(active_est)
             .saturating_add(estimated_tokens);
-        if projected > slot.soft_window_max_tokens {
-            return Err(KernelError::QuotaExhausted(format!(
-                "slot '{slot_id}' window tokens exceeded ({projected} > {})",
-                slot.soft_window_max_tokens
-            )));
-        }
+        if matches!(slot.slot_class, SlotClass::Subscription { .. }) && live_pct.is_some() {
+            let pct = live_pct.unwrap_or(0);
+            if pct == 0 {
+                return Err(KernelError::QuotaExhausted(format!(
+                    "slot '{slot_id}' upstream live quota exhausted (0%)"
+                )));
+            }
+            if pct < slot.priority_reserve_pct && priority != TaskPriority::P0Critical {
+                return Err(KernelError::QuotaExhausted(format!(
+                    "slot '{slot_id}' upstream live headroom ({pct}%) below P0 reserve ({}%)",
+                    slot.priority_reserve_pct
+                )));
+            }
+        } else {
+            if projected > slot.soft_window_max_tokens {
+                return Err(KernelError::QuotaExhausted(format!(
+                    "slot '{slot_id}' window tokens exceeded ({projected} > {})",
+                    slot.soft_window_max_tokens
+                )));
+            }
 
-        let headroom_after = compute_headroom_pct(slot.soft_window_max_tokens, projected);
-        if headroom_after < slot.priority_reserve_pct && priority != TaskPriority::P0Critical {
-            return Err(KernelError::QuotaExhausted(format!(
-                "slot '{slot_id}' headroom ({headroom_after}%) below P0 reserve ({}%)",
-                slot.priority_reserve_pct
-            )));
+            let headroom_after = compute_headroom_pct(slot.soft_window_max_tokens, projected);
+            if headroom_after < slot.priority_reserve_pct && priority != TaskPriority::P0Critical {
+                return Err(KernelError::QuotaExhausted(format!(
+                    "slot '{slot_id}' headroom ({headroom_after}%) below P0 reserve ({}%)",
+                    slot.priority_reserve_pct
+                )));
+            }
         }
 
         let reservation = QuotaReservation {

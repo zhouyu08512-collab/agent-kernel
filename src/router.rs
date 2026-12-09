@@ -298,6 +298,11 @@ impl CapabilityRouter {
                 {
                     return false;
                 }
+                if matches!(s.slot_class, SlotClass::Subscription { .. })
+                    && snap.live_quota.is_some()
+                {
+                    return snap.headroom_pct > 0;
+                }
                 let projected = s
                     .tokens_used_in_window
                     .saturating_add(snap.active_reserved_tokens)
