@@ -1,6 +1,8 @@
 # `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.4)
 
 > 完整技术架构分析、设计渊源、三端权限分工、双层 `.md` 规范与演进路线图请见：[ARCHITECTURE.md](./ARCHITECTURE.md)。
+>
+> 持续需求台账与历史 Bug/改进防复发记录请见：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) 与 [docs/BUGLOG.md](./docs/BUGLOG.md)。
 
 ## 开源与商业授权协议（License）
 
