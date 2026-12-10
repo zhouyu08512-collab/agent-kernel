@@ -1,23 +1,16 @@
 import React, { useState } from "react";
 import { Columns2, ExternalLink, FileCode2, RefreshCw } from "lucide-react";
-import type {
-  A2uiSurfacePayload,
-  DiffFileEntry,
-  QuotaSnapshot,
-  RoleBot,
-  StudioContextSummary,
-  WorkspaceFilesPayload,
-} from "../lib/api";
-import { formatHealth, getBootConfig } from "../lib/api";
+import type { DiffFileEntry, WorkspaceFilesPayload } from "../lib/api";
+import { getBootConfig } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
-import { A2uiCardRenderer } from "./A2uiCardRenderer";
 
-export type RightTab = "preview" | "diff" | "context";
+export type RightTab = "preview" | "diff";
 
 interface RightRailProps {
+  width: number;
+  isDragging: boolean;
   lang: Lang;
-  advanced: boolean;
   activeTab: RightTab;
   onSelectTab: (tab: RightTab) => void;
   selectedPreviewFile: string;
@@ -26,18 +19,14 @@ interface RightRailProps {
   diffFiles: DiffFileEntry[];
   expandedDiffPath: string | null;
   onExpandDiffPath: (path: string | null) => void;
-  snapshots: QuotaSnapshot[];
-  activeBot: RoleBot | null;
-  contextSummary: StudioContextSummary | null;
-  a2uiSurface: A2uiSurfacePayload | null;
   onAnnotateLineToComposer: (annotation: string, enqueueImmediately?: boolean) => void;
-  onControlAction: (action: string) => void;
   onRefresh: () => void;
 }
 
 export function RightRail({
+  width,
+  isDragging,
   lang,
-  advanced,
   activeTab,
   onSelectTab,
   selectedPreviewFile,
@@ -46,12 +35,7 @@ export function RightRail({
   diffFiles,
   expandedDiffPath,
   onExpandDiffPath,
-  snapshots,
-  activeBot,
-  contextSummary,
-  a2uiSurface,
   onAnnotateLineToComposer,
-  onControlAction,
   onRefresh,
 }: RightRailProps) {
   const { previewOrigin } = getBootConfig();
@@ -82,13 +66,22 @@ export function RightRail({
       const hunkMatch = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
       if (hunkMatch) {
         curLine = Number(hunkMatch[1]) - 1;
-      } else if (!raw.startsWith("-") && !raw.startsWith("index ") && !raw.startsWith("--- ") && !raw.startsWith("+++ ")) {
+      } else if (
+        !raw.startsWith("-") &&
+        !raw.startsWith("index ") &&
+        !raw.startsWith("--- ") &&
+        !raw.startsWith("+++ ")
+      ) {
         curLine += 1;
       }
       const lineNumForClick = Math.max(1, curLine);
       const isAdd = raw.startsWith("+") && !raw.startsWith("+++ ");
       const isDel = raw.startsWith("-") && !raw.startsWith("--- ");
-      const isMeta = raw.startsWith("@@") || raw.startsWith("index ") || raw.startsWith("--- ") || raw.startsWith("+++ ");
+      const isMeta =
+        raw.startsWith("@@") ||
+        raw.startsWith("index ") ||
+        raw.startsWith("--- ") ||
+        raw.startsWith("+++ ");
       const rowTone = isAdd
         ? "bg-success/12 text-ink"
         : isDel
@@ -97,7 +90,8 @@ export function RightRail({
             ? "bg-inset text-accent-text"
             : "text-ink-secondary hover:bg-raised-hover";
       const isAnnotating =
-        annotatingLine?.file === file.path && annotatingLine?.lineNum === lineNumForClick;
+        annotatingLine?.file === file.path &&
+        annotatingLine?.lineNum === lineNumForClick;
 
       return (
         <React.Fragment key={idx}>
@@ -114,7 +108,9 @@ export function RightRail({
             <span className="w-8 shrink-0 select-none text-right tabular-nums text-ink-tertiary">
               {isMeta ? "" : lineNumForClick}
             </span>
-            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">{raw}</span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+              {raw}
+            </span>
           </button>
           {isAnnotating && (
             <div className="border-y border-edge bg-panel p-2">
@@ -127,7 +123,7 @@ export function RightRail({
                   onChange={(e) => setAnnotationDraft(e.target.value)}
                   placeholder={t(lang, "annotateLine")}
                   autoFocus
-                  className="min-w-0 flex-1 rounded-md border border-hairline bg-card px-2 py-1 text-[12px]"
+                  className="min-w-0 flex-1 rounded-md border border-hairline bg-composer px-2 py-1 text-[12px]"
                 />
                 <button
                   type="button"
@@ -139,14 +135,14 @@ export function RightRail({
                     );
                     setAnnotatingLine(null);
                   }}
-                  className="cursor-pointer rounded-md bg-accent px-2.5 py-1 text-[11px] font-medium text-white"
+                  className="cursor-pointer rounded-md bg-ink px-2.5 py-1 text-[11px] font-medium text-app"
                 >
                   {t(lang, "queueSend")}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAnnotatingLine(null)}
-                  className="cursor-pointer rounded-md border border-hairline bg-card px-2 py-1 text-[11px]"
+                  className="cursor-pointer rounded-md border border-hairline bg-composer px-2 py-1 text-[11px]"
                 >
                   {t(lang, "cancel")}
                 </button>
@@ -159,9 +155,12 @@ export function RightRail({
   };
 
   return (
-    <aside className="flex h-full min-h-0 w-[410px] shrink-0 flex-col border-l border-edge bg-panel">
-      {/* Tablist compliant with modern-web-guidance `tabs` */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-edge px-3">
+    <aside
+      style={{ width }}
+      className="flex h-full min-h-0 shrink-0 flex-col bg-panel"
+    >
+      {/* 52px Tablist header — Strictly 2 non-redundant tabs */}
+      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-edge px-3">
         <div role="tablist" aria-label="Workspace Rail" className="flex h-full gap-1">
           <button
             type="button"
@@ -169,7 +168,7 @@ export function RightRail({
             id="rail-tab-preview"
             aria-selected={activeTab === "preview"}
             onClick={() => onSelectTab("preview")}
-            className="h-full cursor-pointer px-2.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink"
+            className="h-full cursor-pointer px-2.5 text-[13px] font-medium text-ink-secondary hover:text-ink"
           >
             {t(lang, "livePreview")}
           </button>
@@ -179,20 +178,10 @@ export function RightRail({
             id="rail-tab-diff"
             aria-selected={activeTab === "diff"}
             onClick={() => onSelectTab("diff")}
-            className="h-full cursor-pointer px-2.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink"
+            className="h-full cursor-pointer px-2.5 text-[13px] font-medium text-ink-secondary hover:text-ink"
           >
             {t(lang, "filesDiff")}
             {diffFiles.length > 0 ? ` (${diffFiles.length})` : ""}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="rail-tab-context"
-            aria-selected={activeTab === "context"}
-            onClick={() => onSelectTab("context")}
-            className="h-full cursor-pointer px-2.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink"
-          >
-            {t(lang, "contextTab")}
           </button>
         </div>
 
@@ -203,7 +192,7 @@ export function RightRail({
             onRefresh();
           }}
           title={t(lang, "refresh")}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary hover:bg-raised-hover hover:text-ink"
+          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
         >
           <RefreshCw className="h-3.5 w-3.5" />
         </button>
@@ -211,7 +200,6 @@ export function RightRail({
 
       {/* Stacked single-cell grid so hidden tabpanels render zero extra padding/gap */}
       <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-1">
-        {/* Panel 1: Live Preview + Side-by-Side Reference Compare */}
         <div
           role="tabpanel"
           aria-labelledby="rail-tab-preview"
@@ -219,12 +207,12 @@ export function RightRail({
           tabIndex={activeTab === "preview" ? 0 : undefined}
           className="col-start-1 row-start-1 min-h-0"
         >
-          <div className="flex h-full min-h-0 flex-col p-3 gap-2.5">
+          <div className="flex h-full min-h-0 flex-col gap-2.5 p-3">
             <div className="flex items-center gap-1.5">
               <select
                 value={selectedPreviewFile}
                 onChange={(e) => onSelectPreviewFile(e.target.value)}
-                className="h-8 min-w-0 flex-1 rounded-lg border border-hairline bg-card px-2 font-mono text-[11.5px] text-ink"
+                className="h-8 min-w-0 flex-1 cursor-pointer rounded-lg border border-hairline bg-composer px-2 font-mono text-[11.5px] text-ink"
               >
                 <option value="">{previewOrigin}/ (Index)</option>
                 {previewItems.map((f) => (
@@ -241,7 +229,7 @@ export function RightRail({
                   className={`inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-[11.5px] ${
                     compareRef
                       ? "border-accent bg-accent/15 text-accent-text"
-                      : "border-hairline bg-card text-ink-secondary"
+                      : "border-hairline bg-composer text-ink-secondary"
                   }`}
                 >
                   <Columns2 className="h-3.5 w-3.5" />
@@ -253,7 +241,7 @@ export function RightRail({
                 target="_blank"
                 rel="noopener noreferrer"
                 title={t(lang, "openInBrowser")}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-card text-ink-secondary hover:text-ink"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-composer text-ink-secondary hover:text-ink"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
@@ -265,7 +253,7 @@ export function RightRail({
               }`}
             >
               {compareRef && activeRefImage && (
-                <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-hairline bg-card">
+                <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-hairline bg-composer">
                   <div className="flex items-center justify-between border-b border-edge px-2.5 py-1 text-[11px] text-ink-secondary">
                     <span className="truncate">{t(lang, "sideCompareTitle")}</span>
                     {uploadImages.length > 1 && (
@@ -293,13 +281,14 @@ export function RightRail({
               <iframe
                 title="Isolated Preview (17421)"
                 src={previewUrl}
-                className="h-full min-h-[260px] w-full rounded-xl border border-hairline bg-white"
+                className={`h-full min-h-[260px] w-full rounded-xl border border-hairline bg-white ${
+                  isDragging ? "pointer-events-none" : ""
+                }`}
               />
             </div>
           </div>
         </div>
 
-        {/* Panel 2: Read-Only Line-Level Diff Viewer + Direct Annotation */}
         <div
           role="tabpanel"
           aria-labelledby="rail-tab-diff"
@@ -307,9 +296,9 @@ export function RightRail({
           tabIndex={activeTab === "diff" ? 0 : undefined}
           className="col-start-1 row-start-1 min-h-0"
         >
-          <div className="h-full overflow-y-auto p-3 space-y-2.5">
+          <div className="h-full space-y-2.5 overflow-y-auto p-3">
             {diffFiles.length === 0 ? (
-              <div className="rounded-xl border border-hairline bg-card p-4 text-[12.5px] text-ink-tertiary">
+              <div className="p-4 text-[12.5px] text-ink-tertiary">
                 {t(lang, "noDiff")}
               </div>
             ) : (
@@ -318,13 +307,11 @@ export function RightRail({
                 return (
                   <div
                     key={file.path}
-                    className="overflow-hidden rounded-xl border border-hairline bg-card"
+                    className="overflow-hidden rounded-xl border border-hairline bg-composer"
                   >
                     <button
                       type="button"
-                      onClick={() =>
-                        onExpandDiffPath(expanded ? null : file.path)
-                      }
+                      onClick={() => onExpandDiffPath(expanded ? null : file.path)}
                       className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-raised-hover"
                     >
                       <span className="flex min-w-0 items-center gap-1.5 font-mono text-[12px] text-ink">
@@ -344,73 +331,6 @@ export function RightRail({
                   </div>
                 );
               })
-            )}
-          </div>
-        </div>
-
-        {/* Panel 3: Contextual Metadata + A2UI Surface */}
-        <div
-          role="tabpanel"
-          aria-labelledby="rail-tab-context"
-          hidden={activeTab !== "context"}
-          tabIndex={activeTab === "context" ? 0 : undefined}
-          className="col-start-1 row-start-1 min-h-0"
-        >
-          <div className="h-full overflow-y-auto p-3 space-y-3">
-            {a2uiSurface && (
-              <A2uiCardRenderer
-                messages={a2uiSurface}
-                onControlAction={onControlAction}
-              />
-            )}
-
-            <div className="rounded-xl border border-hairline bg-card p-3 space-y-2">
-              <div className="text-[12px] font-medium text-ink-secondary">
-                Shared Context Summary
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11.5px] text-ink">
-                <div>Plans: {contextSummary?.plans.length ?? 0}</div>
-                <div>Docs: {contextSummary?.docs.length ?? 0}</div>
-                <div>Designs: {contextSummary?.designs.length ?? 0}</div>
-                <div>Tasks: {contextSummary?.tasks.length ?? 0}</div>
-                <div>
-                  Active Skills:{" "}
-                  {contextSummary?.skills.filter((s) => s.status === "active").length ?? 0}
-                </div>
-                <div>Memories: {contextSummary?.memories_count ?? 0}</div>
-              </div>
-            </div>
-
-            {advanced && activeBot && (
-              <div className="rounded-xl border border-hairline bg-card p-3 space-y-1.5 text-[12px]">
-                <div className="font-medium text-ink-secondary">
-                  Coordinator Routing
-                </div>
-                <div className="font-mono text-[11.5px] text-ink">
-                  id={activeBot.id} · slot={activeBot.preferred_slot ?? "auto"} · model=
-                  {activeBot.model ?? "default"} · effort={activeBot.reasoning_effort ?? "default"} ·
-                  can_delegate={String(activeBot.can_delegate)}
-                </div>
-              </div>
-            )}
-
-            {snapshots.length > 0 && (
-              <div className="rounded-xl border border-hairline bg-card p-3 space-y-2">
-                <div className="text-[12px] font-medium text-ink-secondary">
-                  {t(lang, "quota")}
-                </div>
-                {snapshots.map((s) => (
-                  <div
-                    key={s.slot.slot_id}
-                    className="flex items-center justify-between font-mono text-[11.5px]"
-                  >
-                    <span className="text-ink">{s.slot.slot_id}</span>
-                    <span className="tabular-nums text-ink-secondary">
-                      headroom {s.headroom_pct}% · {formatHealth(s.effective_health)}
-                    </span>
-                  </div>
-                ))}
-              </div>
             )}
           </div>
         </div>

@@ -1,6 +1,6 @@
 /*
  * Agent Kernel Studio Design Tokens
- * Adapted from Midnight (dark) and Atelier (light) color palettes in
+ * Adapted from Daylight (light) and Midnight (dark) palettes in
  * milind-soni/OpenMausBot (Apache License 2.0, OSS core excluding enterprise/ and trademarks),
  * combined with modern light-dark() / prefers-color-scheme progressive enhancement.
  */
@@ -16,50 +16,50 @@
     color-scheme: light;
   }
 
-  /* Raw light (Atelier-inspired warm paper) & dark (Midnight) pair tokens */
-  --ak-app-light: #f5f1eb;
+  /* Daylight (crisp neutral light paper) & Midnight (neutral dark) palettes */
+  --ak-app-light: #fcfcfc;
   --ak-app-dark: #121212;
-  --ak-panel-light: #fbf8f2;
+  --ak-panel-light: #f5f5f5;
   --ak-panel-dark: #0e0e0e;
-  --ak-card-light: #ffffff;
+  --ak-card-light: #f4f4f5;
   --ak-card-dark: #1f1f1f;
-  --ak-raised-light: #ffffff;
+  --ak-raised-light: #e8e8e8;
   --ak-raised-dark: #202020;
-  --ak-raised-hover-light: #f2e9dc;
+  --ak-raised-hover-light: #e2e2e4;
   --ak-raised-hover-dark: #2c2c2c;
   --ak-composer-light: #ffffff;
   --ak-composer-dark: #1f1f1f;
-  --ak-inset-light: #ede6da;
+  --ak-inset-light: #efefef;
   --ak-inset-dark: #1b1b1b;
-  --ak-control-light: #ece4d6;
+  --ak-control-light: #e5e5e5;
   --ak-control-dark: #282828;
-  --ak-hairline-light: #c8bda8;
-  --ak-hairline-dark: #383838;
+  --ak-hairline-light: rgba(28, 28, 28, 0.12);
+  --ak-hairline-dark: rgba(245, 245, 245, 0.12);
 
-  --ak-ink-light: #1a1a18;
+  --ak-ink-light: #1c1c1c;
   --ak-ink-dark: #f5f5f5;
-  --ak-ink-sec-light: #595449;
-  --ak-ink-sec-dark: #f5f5f5a8;
-  --ak-ink-ter-light: #645e52;
-  --ak-ink-ter-dark: #f5f5f591;
+  --ak-ink-sec-light: rgba(28, 28, 28, 0.68);
+  --ak-ink-sec-dark: rgba(245, 245, 245, 0.68);
+  --ak-ink-ter-light: rgba(28, 28, 28, 0.48);
+  --ak-ink-ter-dark: rgba(245, 245, 245, 0.52);
 
-  --ak-accent-light: #a05f25;
+  --ak-accent-light: #126fd4;
   --ak-accent-dark: #1084fe;
-  --ak-accent-text-light: #8b4e1a;
+  --ak-accent-text-light: #0b69cc;
   --ak-accent-text-dark: #7fc0ff;
-  --ak-focus-light: #96551f;
+  --ak-focus-light: #0b6dd3;
   --ak-focus-dark: #459ffe;
 
-  --ak-success-light: #2d663a;
+  --ak-success-light: #007a44;
   --ak-success-dark: #38d591;
-  --ak-warning-light: #8a5600;
+  --ak-warning-light: #9c5b00;
   --ak-warning-dark: #ff9800;
-  --ak-danger-light: #a33a32;
+  --ak-danger-light: #cd2834;
   --ak-danger-dark: #ff5667;
 
-  --ak-user-bubble-light: #f2e9dc;
+  --ak-user-bubble-light: #1c1c1c;
   --ak-user-bubble-dark: #2a2d34;
-  --ak-user-ink-light: #1a1a18;
+  --ak-user-ink-light: #fcfcfc;
   --ak-user-ink-dark: #f5f5f5;
 
   /* Default (light) + @media prefers-color-scheme fallback */
@@ -131,6 +131,7 @@
   }
 
   --ak-edge: color-mix(in srgb, var(--ak-ink) 9%, transparent);
+  --ak-composer-shadow: 0 2px 8px -1px rgb(0 0 0 / 0.05), 0 1px 2px rgb(0 0 0 / 0.03);
   accent-color: var(--ak-accent);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
 }
@@ -167,14 +168,41 @@ body,
   margin: 0;
   background: var(--ak-app);
   color: var(--ak-ink);
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
 
 *:focus-visible {
   outline: 2px solid var(--ak-focus);
   outline-offset: 2px;
+}
+
+.composer-elevation {
+  box-shadow: var(--ak-composer-shadow);
+}
+
+/* Split-pane vertical drag handles: invisible hairline until hovered/dragged */
+.resize-handle {
+  position: relative;
+  width: 5px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  user-select: none;
+  z-index: 15;
+}
+.resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px;
+  background: var(--ak-edge);
+  transition: background 120ms ease;
+}
+.resize-handle:hover::before,
+.resize-handle[data-dragging="true"]::before {
+  inset: 0 1px;
+  background: var(--ak-accent);
 }
 
 /* Streaming performance rule: zero entrance animation on chat/log rows */
@@ -188,30 +216,31 @@ body,
   position: relative;
 }
 [role="tab"][aria-selected="true"] {
-  color: var(--ak-accent-text);
+  color: var(--ak-ink);
+  font-weight: 600;
 }
 [role="tab"][aria-selected="true"]::after {
   content: "";
   position: absolute;
   inset: auto 8px 0;
-  border-block-end: 3px solid var(--ak-accent);
+  border-block-end: 2.5px solid var(--ak-ink);
 }
 
 /* Keep scroll inside modal dialogs without chaining to underlying page */
 dialog:modal {
   overscroll-behavior: contain;
-  background: var(--ak-card);
+  background: var(--ak-composer);
   color: var(--ak-ink);
   border: 1px solid var(--ak-hairline);
   border-radius: 14px;
   padding: 0;
   margin: auto;
-  max-width: min(92vw, 560px);
+  max-width: min(92vw, 580px);
   width: 100%;
-  box-shadow: 0 20px 44px -16px rgb(0 0 0 / 0.45);
+  box-shadow: 0 20px 44px -16px rgb(0 0 0 / 0.28);
 }
 dialog::backdrop {
-  background: rgb(0 0 0 / 0.52);
+  background: rgb(0 0 0 / 0.42);
   backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;

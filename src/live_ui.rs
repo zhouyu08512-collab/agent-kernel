@@ -1429,6 +1429,7 @@ fn render_mission_control_html(preview_port: u16, control_token: &str) -> String
 <body>
   <header class="topbar">
     <div class="top-left">
+      <a class="icon-btn" href="/" title="Back to Agent Kernel Studio">← Studio</a>
       <span class="brand-dot">AK</span>
       <span class="brand-label" data-i18n="brand">Mission Control</span>
       <select id="repoSelect" class="repo-pill" onchange="switchRepo(this.value)" aria-label="Active repository"></select>

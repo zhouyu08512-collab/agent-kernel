@@ -1,8 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from "react";
-import type { RoleBot } from "../lib/api";
-import { studioApi } from "../lib/api";
+import { Terminal } from "lucide-react";
+import type { QuotaSnapshot, RoleBot } from "../lib/api";
+import { formatHealth, studioApi } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
+import type { ColorSchemePref } from "../lib/theme";
 import type { NavTarget } from "./Sidebar";
 
 /** Native modal <dialog> compliant with modern-web-guidance `dialog` (no role=dialog, reset returnValue). */
@@ -52,7 +54,7 @@ function ModalShell({
           <button
             type="button"
             onClick={() => ref.current?.close()}
-            className="cursor-pointer rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised-hover"
+            className="cursor-pointer rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised"
           >
             Esc
           </button>
@@ -60,6 +62,187 @@ function ModalShell({
         {children}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * Authoritative home for all secondary / infrequent controls (Theme, Language,
+ * Simple/Advanced mode, Live Quota pools, and /console entry).
+ */
+export function SettingsDialog({
+  open,
+  lang,
+  schemePref,
+  advanced,
+  snapshots,
+  onClose,
+  onChangeLang,
+  onChangeScheme,
+  onChangeAdvanced,
+}: {
+  open: boolean;
+  lang: Lang;
+  schemePref: ColorSchemePref;
+  advanced: boolean;
+  snapshots: QuotaSnapshot[];
+  onClose: () => void;
+  onChangeLang: (lang: Lang) => void;
+  onChangeScheme: (pref: ColorSchemePref) => void;
+  onChangeAdvanced: (adv: boolean) => void;
+}) {
+  return (
+    <ModalShell open={open} title={t(lang, "settings")} onClose={onClose}>
+      <div className="space-y-5">
+        {/* Appearance & Language */}
+        <section className="space-y-2.5">
+          <div className="text-[12px] font-medium text-ink-tertiary">
+            {t(lang, "appearance")}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-panel px-3.5 py-2.5">
+            <span className="text-[13px] font-medium text-ink">Theme</span>
+            <div className="inline-flex rounded-lg border border-hairline bg-composer p-0.5 text-[12px]">
+              {(
+                [
+                  ["light dark", t(lang, "themeSystem")],
+                  ["light", t(lang, "themeLight")],
+                  ["dark", t(lang, "themeDark")],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={schemePref === val}
+                  onClick={() => onChangeScheme(val)}
+                  className={`cursor-pointer rounded-md px-2.5 py-1 ${
+                    schemePref === val
+                      ? "bg-ink font-medium text-app"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-panel px-3.5 py-2.5">
+            <span className="text-[13px] font-medium text-ink">Language</span>
+            <div className="inline-flex rounded-lg border border-hairline bg-composer p-0.5 text-[12px]">
+              <button
+                type="button"
+                aria-pressed={lang === "zh"}
+                onClick={() => onChangeLang("zh")}
+                className={`cursor-pointer rounded-md px-2.5 py-1 ${
+                  lang === "zh"
+                    ? "bg-ink font-medium text-app"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                中文
+              </button>
+              <button
+                type="button"
+                aria-pressed={lang === "en"}
+                onClick={() => onChangeLang("en")}
+                className={`cursor-pointer rounded-md px-2.5 py-1 ${
+                  lang === "en"
+                    ? "bg-ink font-medium text-app"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                English
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-panel px-3.5 py-2.5">
+            <span className="text-[13px] font-medium text-ink">Interface</span>
+            <div className="inline-flex rounded-lg border border-hairline bg-composer p-0.5 text-[12px]">
+              <button
+                type="button"
+                aria-pressed={!advanced}
+                onClick={() => onChangeAdvanced(false)}
+                className={`cursor-pointer rounded-md px-2.5 py-1 ${
+                  !advanced
+                    ? "bg-ink font-medium text-app"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                {t(lang, "simple")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={advanced}
+                onClick={() => onChangeAdvanced(true)}
+                className={`cursor-pointer rounded-md px-2.5 py-1 ${
+                  advanced
+                    ? "bg-ink font-medium text-app"
+                    : "text-ink-secondary hover:text-ink"
+                }`}
+              >
+                {t(lang, "advanced")}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Live Quota & Provider Health */}
+        {snapshots.length > 0 && (
+          <section className="space-y-2">
+            <div className="text-[12px] font-medium text-ink-tertiary">
+              {t(lang, "quota")}
+            </div>
+            <div className="space-y-2.5 rounded-xl border border-hairline bg-panel p-3.5">
+              {snapshots.map((s) => {
+                const p5h = s.live_quota?.primary_remaining_pct ?? s.headroom_pct;
+                const pw = s.live_quota?.secondary_remaining_pct;
+                const barColor =
+                  p5h < 15 ? "bg-danger" : p5h < 35 ? "bg-warning" : "bg-success";
+                return (
+                  <div key={s.slot.slot_id} className="space-y-1">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-medium text-ink">
+                        {s.slot.slot_id}{" "}
+                        <span className="font-mono text-[11px] text-ink-tertiary">
+                          ({formatHealth(s.effective_health)})
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums text-ink-secondary">
+                        5h {p5h}%{pw != null ? ` · Weekly ${pw}%` : ""}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                      <div
+                        className={`h-full rounded-full ${barColor}`}
+                        style={{ width: `${Math.max(4, Math.min(100, p5h))}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Diagnostics & Legacy Console Link */}
+        <section className="space-y-2">
+          <div className="text-[12px] font-medium text-ink-tertiary">
+            {t(lang, "diagnostics")}
+          </div>
+          <a
+            href="/console"
+            className="flex items-center justify-between rounded-xl border border-hairline bg-panel px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-raised"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Terminal className="h-4 w-4 text-ink-secondary" />
+              <span>{t(lang, "legacyConsole")}</span>
+            </span>
+            <span className="text-ink-tertiary">→</span>
+          </a>
+        </section>
+      </div>
+    </ModalShell>
   );
 }
 
@@ -100,13 +283,13 @@ export function AddRepoDialog({
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-lg border border-hairline bg-control px-3 py-1.5 text-[13px]"
+            className="cursor-pointer rounded-full border border-hairline bg-control px-3.5 py-1.5 text-[13px]"
           >
             {t(lang, "cancel")}
           </button>
           <button
             type="submit"
-            className="cursor-pointer rounded-lg bg-accent px-3.5 py-1.5 text-[13px] font-medium text-white"
+            className="cursor-pointer rounded-full bg-ink px-4 py-1.5 text-[13px] font-medium text-app"
           >
             {t(lang, "save")}
           </button>
@@ -291,7 +474,7 @@ export function BotEditorDialog({
                 await onSaved();
                 onClose();
               }}
-              className="cursor-pointer rounded-lg border border-danger/40 bg-danger/10 px-3 py-1.5 text-[12.5px] text-danger"
+              className="cursor-pointer rounded-full border border-danger/40 bg-danger/10 px-3.5 py-1.5 text-[12.5px] text-danger"
             >
               {t(lang, "delete")}
             </button>
@@ -302,13 +485,13 @@ export function BotEditorDialog({
             <button
               type="button"
               onClick={onClose}
-              className="cursor-pointer rounded-lg border border-hairline bg-control px-3 py-1.5 text-[12.5px]"
+              className="cursor-pointer rounded-full border border-hairline bg-control px-3.5 py-1.5 text-[12.5px]"
             >
               {t(lang, "cancel")}
             </button>
             <button
               type="submit"
-              className="cursor-pointer rounded-lg bg-accent px-3.5 py-1.5 text-[12.5px] font-medium text-white"
+              className="cursor-pointer rounded-full bg-ink px-4 py-1.5 text-[12.5px] font-medium text-app"
             >
               {t(lang, "save")}
             </button>
@@ -325,16 +508,14 @@ export function CommandPaletteDialog({
   bots,
   onClose,
   onSelectNav,
-  onToggleMode,
-  onToggleTheme,
+  onOpenSettings,
 }: {
   open: boolean;
   lang: Lang;
   bots: RoleBot[];
   onClose: () => void;
   onSelectNav: (nav: NavTarget) => void;
-  onToggleMode: () => void;
-  onToggleTheme: () => void;
+  onOpenSettings: () => void;
 }) {
   const [q, setQ] = useState("");
   const actions = [
@@ -349,8 +530,7 @@ export function CommandPaletteDialog({
     { label: "Tasks", run: () => onSelectNav({ kind: "context", pillar: "tasks" }) },
     { label: "Skills", run: () => onSelectNav({ kind: "context", pillar: "skills" }) },
     { label: "Memories", run: () => onSelectNav({ kind: "context", pillar: "memories" }) },
-    { label: "Toggle Simple / Advanced Mode", run: onToggleMode },
-    { label: "Toggle Light / Dark Theme", run: onToggleTheme },
+    { label: "Settings", run: onOpenSettings },
   ].filter((a) => a.label.toLowerCase().includes(q.trim().toLowerCase()));
 
   return (
@@ -373,7 +553,7 @@ export function CommandPaletteDialog({
                 setQ("");
                 onClose();
               }}
-              className="flex w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-raised-hover"
+              className="flex w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-raised"
             >
               {a.label}
             </button>
@@ -421,7 +601,7 @@ export function SideNoteDialog({
                 onClose();
               }
             }}
-            className="cursor-pointer rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white"
+            className="cursor-pointer rounded-full bg-ink px-3.5 py-1.5 text-[12.5px] font-medium text-app"
           >
             Send to Composer
           </button>
@@ -431,7 +611,7 @@ export function SideNoteDialog({
               setNote("");
               onClose();
             }}
-            className="cursor-pointer rounded-lg border border-hairline bg-control px-3 py-1.5 text-[12.5px]"
+            className="cursor-pointer rounded-full border border-hairline bg-control px-3.5 py-1.5 text-[12.5px]"
           >
             Close
           </button>

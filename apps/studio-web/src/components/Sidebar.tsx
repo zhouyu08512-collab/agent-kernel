@@ -2,16 +2,18 @@ import React from "react";
 import {
   BookOpen,
   CheckSquare,
+  Command,
   Compass,
   FolderOpen,
   Hash,
   Layers,
   Plus,
+  Settings,
   Settings2,
   Sparkles,
   Zap,
 } from "lucide-react";
-import type { QuotaSnapshot, RoleBot, StudioContextSummary, StudioRunState } from "../lib/api";
+import type { RoleBot, StudioContextSummary, StudioRunState } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
 
@@ -28,12 +30,12 @@ export type NavTarget =
   | { kind: "context"; pillar: SharedContextPillar };
 
 interface SidebarProps {
+  width: number;
   lang: Lang;
   advanced: boolean;
   activeRepo: string;
   projects: string[];
   bots: RoleBot[];
-  snapshots: QuotaSnapshot[];
   runState: StudioRunState;
   contextSummary: StudioContextSummary | null;
   nav: NavTarget;
@@ -41,15 +43,17 @@ interface SidebarProps {
   onSwitchRepo: (repo: string) => void;
   onOpenAddRepo: () => void;
   onOpenBotModal: (bot?: RoleBot) => void;
+  onOpenSettings: () => void;
+  onOpenCommandPalette: () => void;
 }
 
 export function Sidebar({
+  width,
   lang,
   advanced,
   activeRepo,
   projects,
   bots,
-  snapshots,
   runState,
   contextSummary,
   nav,
@@ -57,6 +61,8 @@ export function Sidebar({
   onSwitchRepo,
   onOpenAddRepo,
   onOpenBotModal,
+  onOpenSettings,
+  onOpenCommandPalette,
 }: SidebarProps) {
   const pillars: Array<{
     id: SharedContextPillar;
@@ -105,14 +111,17 @@ export function Sidebar({
   const shortName = (p: string) => p.split("/").filter(Boolean).pop() || p;
 
   return (
-    <aside className="flex h-full min-h-0 w-[264px] shrink-0 flex-col border-r border-edge bg-panel">
-      {/* Project switcher */}
-      <div className="flex items-center gap-1.5 border-b border-edge p-3">
+    <aside
+      style={{ width }}
+      className="flex h-full min-h-0 shrink-0 flex-col bg-panel"
+    >
+      {/* Top project switcher (clean 52px aligned header) */}
+      <div className="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-edge px-3">
         <select
           aria-label={t(lang, "openFolder")}
           value={activeRepo}
           onChange={(e) => onSwitchRepo(e.target.value)}
-          className="h-8 min-w-0 flex-1 rounded-lg border border-hairline bg-raised px-2.5 text-[13px] font-medium text-ink"
+          className="h-8 min-w-0 flex-1 cursor-pointer rounded-lg border border-hairline bg-composer px-2.5 text-[13px] font-medium text-ink"
         >
           {projects.map((p) => (
             <option key={p} value={p}>
@@ -124,16 +133,17 @@ export function Sidebar({
           type="button"
           title={t(lang, "openFolder")}
           onClick={onOpenAddRepo}
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-raised text-ink-secondary hover:bg-raised-hover hover:text-ink"
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-hairline bg-composer text-ink-secondary hover:bg-raised-hover hover:text-ink"
         >
           <FolderOpen className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+      {/* Scrollable navigation */}
+      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-3">
         {/* Channels */}
         <section>
-          <div className="px-2 pb-1 text-[12px] font-medium text-ink-tertiary">
+          <div className="px-2 pb-1 text-[11.5px] font-medium text-ink-tertiary">
             {t(lang, "channels")}
           </div>
           <button
@@ -141,11 +151,11 @@ export function Sidebar({
             onClick={() => onSelectNav({ kind: "chat", threadId: "team" })}
             className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13.5px] ${
               nav.kind === "chat" && nav.threadId === "team"
-                ? "bg-raised font-medium text-ink shadow-xs"
+                ? "bg-raised font-medium text-ink"
                 : "text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
             }`}
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-control text-ink">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-control text-ink">
               <Hash className="h-3.5 w-3.5" />
             </span>
             <span className="min-w-0 flex-1 truncate">{t(lang, "teamRoom")}</span>
@@ -161,14 +171,14 @@ export function Sidebar({
         {/* Coordinators */}
         <section>
           <div className="flex items-center justify-between px-2 pb-1">
-            <span className="text-[12px] font-medium text-ink-tertiary">
+            <span className="text-[11.5px] font-medium text-ink-tertiary">
               {t(lang, "coordinators")}
             </span>
             <button
               type="button"
               onClick={() => onOpenBotModal(undefined)}
               title={t(lang, "newBot")}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-ink-tertiary hover:bg-ink/[0.06] hover:text-ink"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -184,8 +194,8 @@ export function Sidebar({
               return (
                 <div
                   key={bot.id}
-                  className={`group flex items-center gap-2 rounded-xl px-2 py-1.5 ${
-                    active ? "bg-raised shadow-xs" : "hover:bg-ink/[0.06]"
+                  className={`group flex items-center gap-1.5 rounded-xl px-2 py-1.5 ${
+                    active ? "bg-raised" : "hover:bg-ink/[0.06]"
                   }`}
                 >
                   <button
@@ -231,7 +241,7 @@ export function Sidebar({
 
         {/* 6-Pillar Shared Context */}
         <section>
-          <div className="px-2 pb-1 text-[12px] font-medium text-ink-tertiary">
+          <div className="px-2 pb-1 text-[11.5px] font-medium text-ink-tertiary">
             {t(lang, "sharedContext")}
           </div>
           <div className="space-y-0.5">
@@ -244,7 +254,7 @@ export function Sidebar({
                   onClick={() => onSelectNav({ kind: "context", pillar: p.id })}
                   className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] ${
                     active
-                      ? "bg-raised font-medium text-ink shadow-xs"
+                      ? "bg-raised font-medium text-ink"
                       : "text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
                   }`}
                 >
@@ -262,40 +272,28 @@ export function Sidebar({
         </section>
       </div>
 
-      {/* Live Quota Footer (Advanced reveals full details) */}
-      {snapshots.length > 0 && (
-        <div className="border-t border-edge p-3">
-          <div className="mb-1.5 text-[11.5px] font-medium text-ink-tertiary">
-            {t(lang, "quota")}
-          </div>
-          <div className="space-y-2">
-            {snapshots.map((s) => {
-              const p5h = s.live_quota?.primary_remaining_pct ?? s.headroom_pct;
-              const pw = s.live_quota?.secondary_remaining_pct;
-              const barColor =
-                p5h < 15 ? "bg-danger" : p5h < 35 ? "bg-warning" : "bg-success";
-              return (
-                <div key={s.slot.slot_id} className="space-y-1">
-                  <div className="flex items-center justify-between text-[11.5px]">
-                    <span className="truncate font-medium text-ink-secondary">
-                      {s.slot.slot_id}
-                    </span>
-                    <span className="font-mono tabular-nums text-ink-tertiary">
-                      5h {p5h}%{pw != null ? ` · W ${pw}%` : ""}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
-                    <div
-                      className={`h-full rounded-full ${barColor}`}
-                      style={{ width: `${Math.max(4, Math.min(100, p5h))}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* Quiet bottom bar: Settings & Quick Search (Zero duplicate controls) */}
+      <div className="flex h-11 shrink-0 items-center justify-between border-t border-edge px-2.5">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-[12.5px] font-medium text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
+        >
+          <Settings className="h-4 w-4" />
+          <span>{t(lang, "settings")}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCommandPalette}
+          title="⌘K"
+          aria-label={t(lang, "commandPalette")}
+          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] text-ink-tertiary hover:bg-ink/[0.06] hover:text-ink"
+        >
+          <Command className="h-3 w-3" />
+          <span>K</span>
+        </button>
+      </div>
     </aside>
   );
 }

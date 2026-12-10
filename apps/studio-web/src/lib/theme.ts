@@ -25,6 +25,24 @@ export function applyColorSchemeMeta(pref: ColorSchemePref) {
 }
 
 /**
+ * Sets explicit preference ("light", "dark", or "light dark" for System).
+ * Following `dark-mode-toggle`: "light dark" removes the stored override instead of pinning it.
+ */
+export function setColorSchemePref(pref: ColorSchemePref): ColorSchemePref {
+  try {
+    if (pref === "light dark") {
+      localStorage.removeItem("color-scheme");
+    } else {
+      localStorage.setItem("color-scheme", pref);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  applyColorSchemeMeta(pref);
+  return pref;
+}
+
+/**
  * Two-state theme toggle compliant with modern-web-guidance `dark-mode-toggle`:
  * Divergence is checked strictly at storage time; returning to the system preference
  * removes the stored override instead of pinning it.
