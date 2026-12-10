@@ -8,7 +8,7 @@ import type {
   StudioContextSummary,
   WorkspaceFilesPayload,
 } from "../lib/api";
-import { getBootConfig } from "../lib/api";
+import { formatHealth, getBootConfig } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
 import { A2uiCardRenderer } from "./A2uiCardRenderer";
@@ -406,7 +406,7 @@ export function RightRail({
                   >
                     <span className="text-ink">{s.slot.slot_id}</span>
                     <span className="tabular-nums text-ink-secondary">
-                      headroom {s.headroom_pct}% · {s.effective_health}
+                      headroom {s.headroom_pct}% · {formatHealth(s.effective_health)}
                     </span>
                   </div>
                 ))}

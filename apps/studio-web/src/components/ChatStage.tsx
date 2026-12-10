@@ -338,8 +338,21 @@ export function ChatStage({
           );
         })}
 
-        {/* Live 15% A2UI v1.0 dynamic decision card when active task surface exists */}
-        {a2uiSurface && (
+        {/* Live 15% A2UI v1.0 dynamic decision card only when an active task/pending gate needs attention */}
+        {a2uiSurface &&
+          a2uiSurface.some((msg) => {
+            const val = (
+              msg.updateDataModel as
+                | { value?: { task?: { stage?: string; pendingGate?: string } } }
+                | undefined
+            )?.value;
+            const stage = val?.task?.stage;
+            const gate = val?.task?.pendingGate;
+            return (
+              (stage && stage !== "idle") ||
+              (gate && gate !== "none")
+            );
+          }) && (
           <div className="stream-row pt-1">
             <A2uiCardRenderer
               messages={a2uiSurface}

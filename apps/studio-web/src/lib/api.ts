@@ -63,12 +63,22 @@ export interface StudioRunState {
 export interface QuotaSnapshot {
   slot: { slot_id: string; vendor: string; model?: string | null };
   headroom_pct: number;
-  effective_health: string;
+  effective_health: string | { health?: string; [key: string]: unknown };
   live_quota?: {
     primary_remaining_pct: number | null;
     secondary_remaining_pct: number | null;
     source?: string;
   } | null;
+}
+
+export function formatHealth(
+  h: QuotaSnapshot["effective_health"],
+): string {
+  if (typeof h === "string") return h;
+  if (h && typeof h === "object" && typeof h.health === "string") {
+    return h.health;
+  }
+  return "unknown";
 }
 
 export interface WorkspaceFilesPayload {
