@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use chrono::Utc;
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
@@ -13,8 +14,47 @@ use crate::domain::{
 };
 use crate::fact_bus::{FactBus, FactEvent};
 use crate::git_workspace::GitWorkspaceManager;
+use crate::store::sqlite::{ControlCommandRecord, GateStatus, SqliteStore, TaskGateRecord};
 use crate::store::KernelStore;
-use crate::worker::{compose_repo_context, AgentWorker, SubtaskSpec, WorkerContext, WorkerOutput};
+use crate::worker::{
+    compose_repo_context, AgentWorker, SubtaskKind, SubtaskSpec, WorkerContext, WorkerOutput,
+};
+
+#[async_trait]
+pub trait RuntimeControlSource: Send + Sync {
+    async fn list_task_gates(&self, task_id: &str) -> Result<Vec<TaskGateRecord>>;
+    async fn set_task_gate(
+        &self,
+        task_id: &str,
+        gate_name: &str,
+        status: GateStatus,
+        version: i64,
+        note: Option<&str>,
+    ) -> Result<TaskGateRecord>;
+    async fn consume_control_commands(&self, task_id: &str) -> Result<Vec<ControlCommandRecord>>;
+}
+
+#[async_trait]
+impl RuntimeControlSource for SqliteStore {
+    async fn list_task_gates(&self, task_id: &str) -> Result<Vec<TaskGateRecord>> {
+        SqliteStore::list_task_gates(self, task_id).await
+    }
+
+    async fn set_task_gate(
+        &self,
+        task_id: &str,
+        gate_name: &str,
+        status: GateStatus,
+        version: i64,
+        note: Option<&str>,
+    ) -> Result<TaskGateRecord> {
+        SqliteStore::set_task_gate(self, task_id, gate_name, status, version, note).await
+    }
+
+    async fn consume_control_commands(&self, task_id: &str) -> Result<Vec<ControlCommandRecord>> {
+        SqliteStore::consume_control_commands(self, task_id).await
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ParallelMetrics {
@@ -33,6 +73,10 @@ pub struct SwarmRunReport {
     pub outputs: HashMap<String, WorkerOutput>,
     pub candidate_shas: Vec<String>,
     pub suspensions: Vec<SuspensionRecord>,
+    pub blocked_by_gate: Option<String>,
+    pub blocked_subtasks: Vec<String>,
+    pub cancelled_by_human: bool,
+    pub injected_notes: Vec<String>,
 }
 
 struct RunningTask {
@@ -54,6 +98,8 @@ pub struct SwarmScheduler {
     workers: HashMap<String, Arc<dyn AgentWorker>>,
     default_worker_id: String,
     policies_dir: Option<PathBuf>,
+    control_source: Option<Arc<dyn RuntimeControlSource>>,
+    enforce_intent_gate: bool,
 }
 
 impl SwarmScheduler {
@@ -72,7 +118,19 @@ impl SwarmScheduler {
             workers,
             default_worker_id: default_id,
             policies_dir,
+            control_source: None,
+            enforce_intent_gate: false,
         }
+    }
+
+    pub fn with_control_source(mut self, control_source: Arc<dyn RuntimeControlSource>) -> Self {
+        self.control_source = Some(control_source);
+        self
+    }
+
+    pub fn with_strict_intent_gate(mut self, enforce: bool) -> Self {
+        self.enforce_intent_gate = enforce;
+        self
     }
 
     pub fn register_worker(&mut self, worker: Arc<dyn AgentWorker>) {
@@ -94,7 +152,7 @@ impl SwarmScheduler {
         let handoff = self.store.build_handoff_bundle(task_id).await?;
         let base_sha = handoff.task.base_sha.clone();
         let spec_rev = handoff.latest_spec.spec_rev;
-        let raw_prompt = handoff.latest_spec.raw_user_prompt.clone();
+        let mut effective_prompt = handoff.latest_spec.raw_user_prompt.clone();
 
         let mut pending: HashMap<String, SubtaskSpec> = initial_subtasks
             .into_iter()
@@ -109,11 +167,84 @@ impl SwarmScheduler {
         let mut candidate_shas: Vec<String> = Vec::new();
         let mut suspensions: Vec<SuspensionRecord> = Vec::new();
         let mut metrics = ParallelMetrics::default();
+        let mut blocked_by_gate: Option<String> = None;
+        let mut blocked_subtasks: Vec<String> = Vec::new();
+        let mut paused = false;
+        let mut cancelled_by_human = false;
+        let mut injected_notes: Vec<String> = Vec::new();
 
         let mut join_set: JoinSet<TaskFinishMsg> = JoinSet::new();
         let mut bus_rx = self.fact_bus.subscribe();
 
         loop {
+            // 0. Poll live runtime control commands (pause / resume / cancel / inject_note / gates).
+            if let Some(ref ctrl) = self.control_source {
+                let cmds = ctrl.consume_control_commands(task_id).await?;
+                for cmd in cmds {
+                    match cmd.command_type.as_str() {
+                        "pause" => {
+                            paused = true;
+                        }
+                        "resume" => {
+                            paused = false;
+                        }
+                        "cancel" => {
+                            cancelled_by_human = true;
+                            paused = false;
+                            pending.clear();
+                            for rt in running.values() {
+                                rt.cancel.cancel();
+                            }
+                        }
+                        "inject_note" => {
+                            if let Some(note) = cmd.payload {
+                                let trimmed = note.trim().to_string();
+                                if !trimmed.is_empty() {
+                                    effective_prompt
+                                        .push_str(&format!("\n\n[Director Live Note]: {trimmed}"));
+                                    injected_notes.push(trimmed);
+                                }
+                            }
+                        }
+                        "approve_gate" => {
+                            let gate_name = cmd
+                                .payload
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("intent");
+                            let _ = ctrl
+                                .set_task_gate(
+                                    task_id,
+                                    gate_name,
+                                    GateStatus::Approved,
+                                    1,
+                                    Some("approved via live control"),
+                                )
+                                .await?;
+                        }
+                        "reject_gate" => {
+                            let gate_name = cmd
+                                .payload
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("intent");
+                            let _ = ctrl
+                                .set_task_gate(
+                                    task_id,
+                                    gate_name,
+                                    GateStatus::Rejected,
+                                    1,
+                                    Some("rejected via live control"),
+                                )
+                                .await?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
             // 1. Prune any pending subtasks whose hypothesis was falsified or race already won.
             let pending_ids: Vec<String> = pending.keys().cloned().collect();
             for id in pending_ids {
@@ -136,12 +267,51 @@ impl SwarmScheduler {
                 }
             }
 
-            // 2. Spawn ALL dependency-ready subtasks concurrently (unlimited concurrency).
-            let ready_ids: Vec<String> = pending
+            let intent_gate_open = if self.enforce_intent_gate {
+                if let Some(ref ctrl) = self.control_source {
+                    let gates = ctrl.list_task_gates(task_id).await?;
+                    gates
+                        .into_iter()
+                        .find(|g| g.gate_name == "intent")
+                        .map(|g| {
+                            matches!(g.status, GateStatus::Approved | GateStatus::NotApplicable)
+                        })
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
+            } else {
+                true
+            };
+
+            // 2. Spawn ALL dependency-ready & gate-permitted subtasks concurrently.
+            let mut dep_ready_ids: Vec<String> = pending
                 .iter()
                 .filter(|(_, s)| s.depends_on.iter().all(|dep| completed.contains(dep)))
                 .map(|(id, _)| id.clone())
                 .collect();
+            dep_ready_ids.sort();
+
+            let mut ready_ids: Vec<String> = Vec::new();
+            let mut gate_held_ids: Vec<String> = Vec::new();
+            if !paused && !cancelled_by_human {
+                for id in dep_ready_ids {
+                    let kind = pending.get(&id).map(|s| s.kind);
+                    let requires_intent = matches!(
+                        kind,
+                        Some(
+                            SubtaskKind::Implement
+                                | SubtaskKind::RacePrototype
+                                | SubtaskKind::SemanticReview
+                        )
+                    );
+                    if requires_intent && !intent_gate_open {
+                        gate_held_ids.push(id);
+                    } else {
+                        ready_ids.push(id);
+                    }
+                }
+            }
 
             for id in ready_ids {
                 let spec = pending.remove(&id).expect("ready key exists");
@@ -171,7 +341,7 @@ impl SwarmScheduler {
                 let ctx = WorkerContext {
                     task_id: task_id.to_string(),
                     spec_rev,
-                    raw_user_prompt: raw_prompt.clone(),
+                    raw_user_prompt: effective_prompt.clone(),
                     subtask: spec.clone(),
                     repo_path: repo_path.clone(),
                     worktree_path: worktree_dir.clone(),
@@ -212,14 +382,28 @@ impl SwarmScheduler {
             if running.is_empty() && pending.is_empty() {
                 break;
             }
+            if running.is_empty() && paused && !cancelled_by_human {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            if running.is_empty() && !gate_held_ids.is_empty() {
+                let mut blocked_ids: Vec<String> = pending.keys().cloned().collect();
+                blocked_ids.sort();
+                blocked_by_gate = Some("intent".to_string());
+                blocked_subtasks = blocked_ids;
+                break;
+            }
             if running.is_empty() && !pending.is_empty() {
                 return Err(KernelError::WorkerError(
                     "DAG deadlock or blocked dependencies in pending subtasks".into(),
                 ));
             }
 
-            // 3. Select between any task completion and real-time FactBus preemption signals.
+            // 3. Select between task completion, FactBus preemption signals, and live control polling.
             tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(50)), if self.control_source.is_some() => {
+                    continue;
+                }
                 Some(joined) = join_set.join_next() => {
                     let msg = joined.map_err(|e| KernelError::WorkerError(e.to_string()))?;
                     let finished_task = running.remove(&msg.subtask_id);
@@ -348,6 +532,10 @@ impl SwarmScheduler {
             outputs,
             candidate_shas,
             suspensions,
+            blocked_by_gate,
+            blocked_subtasks,
+            cancelled_by_human,
+            injected_notes,
         })
     }
 }

@@ -38,6 +38,8 @@ pub struct CloudReviewPackage {
     pub verification_summaries: Vec<String>,
 }
 
+pub const MAX_REVIEW_DIFF_BYTES: usize = 48 * 1024;
+
 pub struct CloudContextPacker;
 
 impl CloudContextPacker {
@@ -60,6 +62,38 @@ impl CloudContextPacker {
                 String::from_utf8_lossy(&diff_out.stderr).to_string(),
             ));
         }
+        let stat_out = Command::new("git")
+            .args(["diff", "--stat", base_sha, verified_sha])
+            .current_dir(repo_path)
+            .output()
+            .await
+            .map_err(|e| KernelError::GitError(e.to_string()))?;
+        let diff_stat = if stat_out.status.success() {
+            String::from_utf8_lossy(&stat_out.stdout).to_string()
+        } else {
+            String::new()
+        };
+        let raw_diff = String::from_utf8_lossy(&diff_out.stdout);
+        let bounded_diff = if raw_diff.len() > MAX_REVIEW_DIFF_BYTES {
+            let mut end = MAX_REVIEW_DIFF_BYTES;
+            while end > 0 && !raw_diff.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!(
+                "=== git diff --stat ===\n{}\n=== truncated git diff (showing {end} of {} bytes; full diff omitted to protect review budget) ===\n{}\n... [TRUNCATED]\n",
+                diff_stat.trim_end(),
+                raw_diff.len(),
+                &raw_diff[..end]
+            )
+        } else if diff_stat.trim().is_empty() {
+            raw_diff.to_string()
+        } else {
+            format!(
+                "=== git diff --stat ===\n{}\n\n{}",
+                diff_stat.trim_end(),
+                raw_diff
+            )
+        };
 
         let repo_map = tokio::fs::read_to_string(repo_path.join("docs/repository-map.md"))
             .await
@@ -77,7 +111,7 @@ impl CloudContextPacker {
             repository_map: repo_map,
             base_sha: base_sha.to_string(),
             verified_sha: verified_sha.to_string(),
-            git_diff: String::from_utf8_lossy(&diff_out.stdout).to_string(),
+            git_diff: bounded_diff,
             verification_summaries,
         })
     }

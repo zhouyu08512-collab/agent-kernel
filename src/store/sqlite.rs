@@ -25,6 +25,7 @@ const MIGRATION_003_SQL: &str =
 pub enum GateStatus {
     Pending,
     Approved,
+    Rejected,
     NotApplicable,
 }
 
@@ -33,6 +34,7 @@ impl GateStatus {
         match self {
             Self::Pending => "pending",
             Self::Approved => "approved",
+            Self::Rejected => "rejected",
             Self::NotApplicable => "not_applicable",
         }
     }
@@ -41,6 +43,7 @@ impl GateStatus {
         match s {
             "pending" => Ok(Self::Pending),
             "approved" => Ok(Self::Approved),
+            "rejected" => Ok(Self::Rejected),
             "not_applicable" => Ok(Self::NotApplicable),
             other => Err(KernelError::StoreError(format!(
                 "unknown gate status '{other}'"

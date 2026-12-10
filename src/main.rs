@@ -147,6 +147,10 @@ enum Commands {
         max_rounds: u32,
         #[arg(long, default_value_t = false)]
         land_main: bool,
+        #[arg(long, default_value_t = false)]
+        auto_approve_intent: bool,
+        #[arg(long, default_value_t = false)]
+        wait_for_approval: bool,
     },
     /// Run a zero-ceiling parallel DAG swarm across all healthy slots (Investigate + Parallel Slices -> Combiner -> Independent Verifier -> Semantic Review)
     RunSwarm {
@@ -182,6 +186,12 @@ enum Commands {
         max_rounds: u32,
         #[arg(long, default_value_t = false)]
         land_main: bool,
+        #[arg(long, default_value_t = false)]
+        auto_approve_intent: bool,
+        #[arg(long, default_value_t = false)]
+        wait_for_approval: bool,
+        #[arg(long)]
+        resume_task: Option<String>,
     },
     /// Watch live task progress, Round Digest, previewable artifacts, and real 5h/weekly quotas
     Watch {
@@ -201,7 +211,7 @@ enum Commands {
         #[arg(long)]
         preview_ref: Option<String>,
     },
-    /// Enqueue a human control command (`pause`, `resume`, `inject_note`, `accept_current`)
+    /// Enqueue a human control command (`pause`, `resume`, `cancel`, `inject_note`, `accept_current`, `approve_gate`, `reject_gate`)
     Control {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
@@ -209,6 +219,28 @@ enum Commands {
         task_id: String,
         #[arg(long)]
         action: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Approve a pending human approval gate (`intent`, `visual`, etc.) so blocked coding slices can proceed
+    ApproveGate {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        task_id: String,
+        #[arg(long, default_value = "intent")]
+        gate: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Reject a pending human approval gate (`intent`, `visual`, etc.)
+    RejectGate {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        task_id: String,
+        #[arg(long, default_value = "intent")]
+        gate: String,
         #[arg(long)]
         note: Option<String>,
     },
@@ -377,6 +409,8 @@ async fn main() -> anyhow::Result<()> {
             anti_patterns,
             max_rounds,
             land_main,
+            auto_approve_intent,
+            wait_for_approval,
         } => {
             run_live_multi_platform(
                 repo,
@@ -391,6 +425,8 @@ async fn main() -> anyhow::Result<()> {
                 anti_patterns,
                 max_rounds,
                 land_main,
+                auto_approve_intent,
+                wait_for_approval,
             )
             .await?;
         }
@@ -411,6 +447,9 @@ async fn main() -> anyhow::Result<()> {
             anti_patterns,
             max_rounds,
             land_main,
+            auto_approve_intent,
+            wait_for_approval,
+            resume_task,
         } => {
             run_swarm_live(
                 repo,
@@ -429,6 +468,9 @@ async fn main() -> anyhow::Result<()> {
                 anti_patterns,
                 max_rounds,
                 land_main,
+                auto_approve_intent,
+                wait_for_approval,
+                resume_task,
             )
             .await?;
         }
@@ -485,6 +527,48 @@ async fn main() -> anyhow::Result<()> {
             let rec = store
                 .enqueue_control_command(&task_id, &action, note.as_deref())
                 .await?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+        Commands::ApproveGate {
+            repo,
+            task_id,
+            gate,
+            note,
+        } => {
+            let db_url = format!(
+                "sqlite://{}",
+                repo.join(".agent-kernel/kernel.db").display()
+            );
+            let store = SqliteStore::connect(&db_url).await?;
+            store.migrate().await?;
+            let rec = store
+                .set_task_gate(&task_id, &gate, GateStatus::Approved, 1, note.as_deref())
+                .await?;
+            let _ = store
+                .enqueue_control_command(&task_id, "approve_gate", Some(&gate))
+                .await;
+            println!("Gate '{gate}' APPROVED for task {task_id}:");
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+        }
+        Commands::RejectGate {
+            repo,
+            task_id,
+            gate,
+            note,
+        } => {
+            let db_url = format!(
+                "sqlite://{}",
+                repo.join(".agent-kernel/kernel.db").display()
+            );
+            let store = SqliteStore::connect(&db_url).await?;
+            store.migrate().await?;
+            let rec = store
+                .set_task_gate(&task_id, &gate, GateStatus::Rejected, 1, note.as_deref())
+                .await?;
+            let _ = store
+                .enqueue_control_command(&task_id, "reject_gate", Some(&gate))
+                .await;
+            println!("Gate '{gate}' REJECTED for task {task_id}:");
             println!("{}", serde_json::to_string_pretty(&rec)?);
         }
         Commands::BundleReport { repo, out, limit } => {
@@ -1302,6 +1386,8 @@ async fn run_live_multi_platform(
     anti_patterns: Vec<String>,
     max_rounds: u32,
     land_main: bool,
+    auto_approve_intent: bool,
+    wait_for_approval: bool,
 ) -> anyhow::Result<()> {
     let run_t0 = Instant::now();
     anyhow::ensure!(
@@ -1402,8 +1488,13 @@ async fn run_live_multi_platform(
             3,
         )
         .await?;
+    let intent_status = if auto_approve_intent {
+        GateStatus::Approved
+    } else {
+        GateStatus::Pending
+    };
     let _ = store
-        .set_task_gate(&task_id, "intent", GateStatus::Approved, 1, None)
+        .set_task_gate(&task_id, "intent", intent_status, 1, None)
         .await;
     if !ref_images.is_empty() {
         let _ = store
@@ -1423,6 +1514,48 @@ async fn run_live_multi_platform(
     let lease = store
         .acquire_or_takeover_lease(&task_id, "run-live-coordinator", 600, false)
         .await?;
+    if !auto_approve_intent {
+        let empty_outputs = HashMap::new();
+        let blocked = vec!["impl".to_string()];
+        let (brief_abs, brief_rel) = write_gate_brief(
+            &repo,
+            &task_id,
+            "intent",
+            &goal,
+            &must_haves,
+            &ref_images,
+            &anti_patterns,
+            &empty_outputs,
+            &blocked,
+        )?;
+        live_writer.state.pending_gate = Some("intent".to_string());
+        live_writer.state.review_dossier_path = Some(brief_rel.clone());
+        let _ = live_writer.set_stage(
+            "awaiting_gate",
+            &format!("Gate 1 (intent) pending human approval -> {brief_rel}"),
+        );
+        send_os_notification(
+            "agent-kernel Gate 1 Pending",
+            &format!("Task {task_id} awaiting approval: {brief_rel}"),
+        );
+        println!(
+            "[GATE 1 PENDING] Task {task_id} paused BEFORE coding slice `impl`.\n  Brief   : {}\n  Approve : agent-kernel approve-gate --repo {} --task-id {} --gate intent\n  Or open : agent-kernel ui --repo {} (click Approve Gate)",
+            brief_abs.display(),
+            repo.display(),
+            task_id,
+            repo.display()
+        );
+        if wait_for_approval {
+            println!("[GATE] Waiting for approval (--wait-for-approval)...");
+            if !wait_for_gate_resolution(store.as_ref(), &task_id, "intent").await? {
+                anyhow::bail!("Task {task_id} rejected or cancelled at Gate 1 (intent)");
+            }
+            live_writer.state.pending_gate = None;
+            let _ = live_writer.set_stage("running", "Gate 1 (intent) approved");
+        } else {
+            return Ok(());
+        }
+    }
 
     let impl_wt = wt_root.join(format!("{task_id}-impl"));
     GitWorkspaceManager::create_worktree(&repo, &impl_wt, &base_sha, None).await?;
@@ -1710,6 +1843,8 @@ async fn run_live_multi_platform(
     // Cleanup temporary worktrees so the workspace stays spotless
     let _ = GitWorkspaceManager::remove_worktree(&repo, &impl_wt).await;
     let _ = GitWorkspaceManager::remove_worktree(&repo, &combine_wt).await;
+    let _ = export_review_markdown_files(&repo, &task_id, &base_sha, &combined.combined_sha).await;
+    let _ = GitWorkspaceManager::prune_kernel_slice_branches(&repo, Some(&task_id)).await;
     let _ = sync_live_quotas_for_slots(store.as_ref(), &slots).await;
 
     let final_bundle = store.build_handoff_bundle(&task_id).await?;
@@ -1942,6 +2077,187 @@ fn print_quota_summary(snapshots: &[SlotSnapshot]) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn write_gate_brief(
+    repo: &Path,
+    task_id: &str,
+    gate_name: &str,
+    goal: &str,
+    must_haves: &[String],
+    ref_images: &[PathBuf],
+    anti_patterns: &[String],
+    outputs: &HashMap<String, WorkerOutput>,
+    blocked_subtasks: &[String],
+) -> anyhow::Result<(PathBuf, String)> {
+    let rel = format!(".agent-kernel/review/{task_id}/GATE_BRIEF.md");
+    let abs = repo.join(&rel);
+    if let Some(parent) = abs.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut md = format!(
+        "# Approval Gate Brief: `{task_id}` (Gate: `{gate_name}`)\n\n> 该任务已物理拦截在编码切片执行前。请先审阅下方目标锚点与前期调研发现，确认无误后再放行编程切片，避免盲跑烧毁额度。\n\n## 1. Original Goal / 原始需求\n{goal}\n\n"
+    );
+    if !must_haves.is_empty() {
+        md.push_str("## 2. Locked Must-Haves / 必交验收清单\n");
+        for item in must_haves {
+            md.push_str(&format!("- [ ] {item}\n"));
+        }
+        md.push('\n');
+    }
+    if !ref_images.is_empty() {
+        md.push_str("## 3. Visual Reference Images / 视觉参考基线\n");
+        for p in ref_images {
+            md.push_str(&format!("- `{}`\n", p.display()));
+        }
+        md.push('\n');
+    }
+    if !anti_patterns.is_empty() {
+        md.push_str("## 4. Forbidden Anti-Patterns / 禁止项\n");
+        for item in anti_patterns {
+            md.push_str(&format!("- {item}\n"));
+        }
+        md.push('\n');
+    }
+    if !outputs.is_empty() {
+        md.push_str("## 5. Phase-1 Research & Ambiguity Findings / 前期调研产物\n");
+        let mut keys: Vec<&String> = outputs.keys().collect();
+        keys.sort();
+        for k in keys {
+            if let Some(out) = outputs.get(k) {
+                let summary_trunc: String = out.summary.chars().take(1500).collect();
+                md.push_str(&format!("### Slice `{k}`\n{}\n\n", summary_trunc.trim()));
+            }
+        }
+    }
+    md.push_str("## 6. Physically Blocked Coding Slices / 待放行编码切片\n");
+    for s in blocked_subtasks {
+        md.push_str(&format!("- `{s}`\n"));
+    }
+    md.push_str(&format!(
+        "\n## 7. Next Action / 放行或打回命令\n```bash\n# 1. Approve gate via CLI (or click 'Approve Gate' in Mission Control UI):\nagent-kernel approve-gate --repo \"{}\" --task-id \"{task_id}\" --gate \"{gate_name}\"\n\n# 2. Resume execution from checkpoint:\nagent-kernel run-swarm --repo \"{}\" --resume-task \"{task_id}\" --goal \"{}\" ...\n\n# Or inject feedback & reject:\nagent-kernel reject-gate --repo \"{}\" --task-id \"{task_id}\" --gate \"{gate_name}\" --note \"<revision>\"\n```\n",
+        repo.display(),
+        repo.display(),
+        goal.replace('"', "\\\""),
+        repo.display()
+    ));
+    std::fs::write(&abs, md)?;
+    Ok((abs, rel))
+}
+
+async fn wait_for_gate_resolution(
+    store: &SqliteStore,
+    task_id: &str,
+    gate_name: &str,
+) -> anyhow::Result<bool> {
+    loop {
+        if let Ok(cmds) = store.consume_control_commands(task_id).await {
+            for cmd in cmds {
+                match cmd.command_type.as_str() {
+                    "approve_gate" => {
+                        let target = cmd
+                            .payload
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(gate_name);
+                        let _ = store
+                            .set_task_gate(
+                                task_id,
+                                target,
+                                GateStatus::Approved,
+                                1,
+                                Some("approved via live control"),
+                            )
+                            .await;
+                    }
+                    "reject_gate" => {
+                        let target = cmd
+                            .payload
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(gate_name);
+                        let _ = store
+                            .set_task_gate(
+                                task_id,
+                                target,
+                                GateStatus::Rejected,
+                                1,
+                                Some("rejected via live control"),
+                            )
+                            .await;
+                    }
+                    "cancel" => return Ok(false),
+                    _ => {}
+                }
+            }
+        }
+        let gates = store.list_task_gates(task_id).await?;
+        if let Some(g) = gates.into_iter().find(|g| g.gate_name == gate_name) {
+            match g.status {
+                GateStatus::Approved | GateStatus::NotApplicable => return Ok(true),
+                GateStatus::Rejected => return Ok(false),
+                GateStatus::Pending => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn export_review_markdown_files(
+    repo: &Path,
+    task_id: &str,
+    base_sha: &str,
+    commit_sha: &str,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let diff_out = Command::new("git")
+        .args(["diff", "--name-only", base_sha, commit_sha])
+        .current_dir(repo)
+        .output()
+        .await?;
+    if !diff_out.status.success() {
+        return Ok(Vec::new());
+    }
+    let review_dir = repo.join(".agent-kernel").join("review").join(task_id);
+    std::fs::create_dir_all(&review_dir)?;
+    let mut exported = Vec::new();
+    let mut index_md = format!(
+        "# Review Markdown Export: `{task_id}`\n\n- Base SHA: `{base_sha}`\n- Combined/Delivery SHA: `{commit_sha}`\n- Exported Readable Docs:\n"
+    );
+    for raw_line in String::from_utf8_lossy(&diff_out.stdout).lines() {
+        let rel = raw_line.trim();
+        if rel.is_empty() || !rel.to_ascii_lowercase().ends_with(".md") {
+            continue;
+        }
+        if !(rel.starts_with("docs/")
+            || rel == "README.md"
+            || rel == "AGENTS.md"
+            || rel.contains("HANDOFF")
+            || rel.contains("AUDIT"))
+        {
+            continue;
+        }
+        let spec = format!("{commit_sha}:{rel}");
+        let show_out = Command::new("git")
+            .args(["show", &spec])
+            .current_dir(repo)
+            .output()
+            .await?;
+        if !show_out.status.success() {
+            continue;
+        }
+        let dest = review_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest, &show_out.stdout)?;
+        index_md.push_str(&format!("- [{rel}](./{rel})\n"));
+        exported.push(dest);
+    }
+    std::fs::write(review_dir.join("INDEX.md"), index_md)?;
+    Ok(exported)
+}
+
 async fn run_doctor(repo: &Path, explicit_config: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     println!("=== agent-kernel doctor ({}) ===", repo.display());
     if repo.is_dir() {
@@ -1970,6 +2286,12 @@ async fn run_doctor(repo: &Path, explicit_config: Option<&Path>, fix: bool) -> a
             stale_count,
             if fix { "cleaned" } else { "check-only" }
         );
+    }
+    if fix {
+        let pruned_branches = GitWorkspaceManager::prune_kernel_slice_branches(repo, None)
+            .await
+            .unwrap_or(0);
+        println!("Pruned orphan kernel/* slice branches: {pruned_branches}");
     }
 
     if db_file.exists() {
@@ -2030,6 +2352,9 @@ async fn run_swarm_live(
     anti_patterns: Vec<String>,
     max_rounds: u32,
     land_main: bool,
+    auto_approve_intent: bool,
+    wait_for_approval: bool,
+    resume_task: Option<String>,
 ) -> anyhow::Result<()> {
     let run_t0 = Instant::now();
     anyhow::ensure!(
@@ -2178,8 +2503,13 @@ async fn run_swarm_live(
         }
     }
 
-    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
-    let task_id = format!("task-{short_id}");
+    let (task_id, base_sha, is_resumed) = if let Some(ref existing_id) = resume_task {
+        let bundle = store.build_handoff_bundle(existing_id).await?;
+        (existing_id.clone(), bundle.task.base_sha.clone(), true)
+    } else {
+        let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+        (format!("task-{short_id}"), base_sha, false)
+    };
     let log_dir = ak_dir.join("logs").join(&task_id);
     tokio::fs::create_dir_all(&log_dir).await?;
     let mut live_writer = LiveEventWriter::start(&repo, &task_id, "run-swarm", &goal)?;
@@ -2195,42 +2525,59 @@ async fn run_swarm_live(
         .collect();
     let _ = live_writer.flush_state();
 
-    store
-        .create_task(
-            &task_id,
-            &full_goal,
-            &base_sha,
-            scope.clone(),
-            vec![
-                "Zero-ceiling parallel DAG execution; respect allowed scope; Combiner + SemanticReview gate release".into(),
-            ],
-            serde_json::json!({
-                "mode": "run-swarm",
-                "config": assets.config_path,
-                "test_cmd": test_cmd,
-                "subtask_count": initial_subtasks.len(),
-                "must_haves": must_haves,
-                "max_rounds": max_rounds,
-            }),
-            3,
-        )
-        .await?;
-    let _ = store
-        .set_task_gate(&task_id, "intent", GateStatus::Approved, 1, None)
-        .await;
-    if !ref_images.is_empty() {
+    if !is_resumed {
+        store
+            .create_task(
+                &task_id,
+                &full_goal,
+                &base_sha,
+                scope.clone(),
+                vec![
+                    "Zero-ceiling parallel DAG execution; respect allowed scope; Combiner + SemanticReview gate release".into(),
+                ],
+                serde_json::json!({
+                    "mode": "run-swarm",
+                    "config": assets.config_path,
+                    "test_cmd": test_cmd,
+                    "subtask_count": initial_subtasks.len(),
+                    "must_haves": must_haves,
+                    "max_rounds": max_rounds,
+                }),
+                3,
+            )
+            .await?;
+        let intent_status = if auto_approve_intent {
+            GateStatus::Approved
+        } else {
+            GateStatus::Pending
+        };
+        let _ = store
+            .set_task_gate(&task_id, "intent", intent_status, 1, None)
+            .await;
+        if !ref_images.is_empty() {
+            let _ = store
+                .set_task_gate(
+                    &task_id,
+                    "visual",
+                    GateStatus::Pending,
+                    1,
+                    Some("ref-image provided"),
+                )
+                .await;
+        } else {
+            let _ = store
+                .set_task_gate(&task_id, "visual", GateStatus::NotApplicable, 1, None)
+                .await;
+        }
+    } else if auto_approve_intent {
         let _ = store
             .set_task_gate(
                 &task_id,
-                "visual",
-                GateStatus::Pending,
+                "intent",
+                GateStatus::Approved,
                 1,
-                Some("ref-image provided"),
+                Some("--auto-approve-intent"),
             )
-            .await;
-    } else {
-        let _ = store
-            .set_task_gate(&task_id, "visual", GateStatus::NotApplicable, 1, None)
             .await;
     }
     let lease = store
@@ -2238,11 +2585,13 @@ async fn run_swarm_live(
         .await?;
 
     println!(
-        "[1] Swarm task {} started on {}@{} (subtasks={}, config={})",
+        "[1] Swarm task {} {} on {}@{} (subtasks={}, strict_gate={}, config={})",
         task_id,
+        if is_resumed { "resumed" } else { "started" },
         orig_branch,
         &base_sha[..7],
         initial_subtasks.len(),
+        !auto_approve_intent,
         assets.config_path.display()
     );
 
@@ -2265,17 +2614,108 @@ async fn run_swarm_live(
         FactBus::new(64),
         worker.clone(),
         Some(assets.policies_dir.clone()),
-    );
+    )
+    .with_control_source(store.clone())
+    .with_strict_intent_gate(!auto_approve_intent);
 
-    let report = scheduler
-        .run_dag(
-            &task_id,
-            lease.epoch,
-            repo.clone(),
-            wt_root.clone(),
-            initial_subtasks.clone(),
-        )
-        .await?;
+    let mut pending_dag = initial_subtasks.clone();
+    let mut accumulated_outputs: HashMap<String, WorkerOutput> = HashMap::new();
+    let mut accumulated_candidates: Vec<String> = Vec::new();
+    let mut report = loop {
+        let round_report = scheduler
+            .run_dag(
+                &task_id,
+                lease.epoch,
+                repo.clone(),
+                wt_root.clone(),
+                pending_dag.clone(),
+            )
+            .await?;
+
+        for (k, v) in &round_report.outputs {
+            accumulated_outputs.insert(k.clone(), v.clone());
+        }
+        for sha in &round_report.candidate_shas {
+            if !accumulated_candidates.contains(sha) {
+                accumulated_candidates.push(sha.clone());
+            }
+        }
+
+        if round_report.cancelled_by_human {
+            let _ = GitWorkspaceManager::prune_kernel_slice_branches(&repo, Some(&task_id)).await;
+            let _ = live_writer.set_stage("cancelled", "cancelled by human control");
+            println!("[CANCELLED] Task {task_id} stopped cleanly by human command.");
+            return Ok(());
+        }
+
+        if let Some(ref gate_name) = round_report.blocked_by_gate {
+            let (brief_abs, brief_rel) = write_gate_brief(
+                &repo,
+                &task_id,
+                gate_name,
+                &goal,
+                &must_haves,
+                &ref_images,
+                &anti_patterns,
+                &accumulated_outputs,
+                &round_report.blocked_subtasks,
+            )?;
+            for st in &mut live_writer.state.subtasks {
+                if accumulated_outputs.contains_key(&st.id) {
+                    st.status = "completed".to_string();
+                } else if round_report.blocked_subtasks.contains(&st.id) {
+                    st.status = "awaiting_gate".to_string();
+                }
+            }
+            live_writer.state.pending_gate = Some(gate_name.clone());
+            live_writer.state.review_dossier_path = Some(brief_rel.clone());
+            let _ = live_writer.set_stage(
+                "awaiting_gate",
+                &format!("Gate '{gate_name}' pending human approval -> {brief_rel}"),
+            );
+            send_os_notification(
+                "agent-kernel Approval Gate Pending",
+                &format!("Task {task_id} paused before coding: {brief_rel}"),
+            );
+            println!(
+                "[GATE PENDING] Task {task_id} paused before coding slices {:?}.\n  Brief   : {}\n  Approve : agent-kernel approve-gate --repo {} --task-id {} --gate {}\n  Resume  : agent-kernel run-swarm --repo {} --resume-task {} --goal \"{}\"\n  Or UI   : agent-kernel ui --repo {} (click Approve Gate)",
+                round_report.blocked_subtasks,
+                brief_abs.display(),
+                repo.display(),
+                task_id,
+                gate_name,
+                repo.display(),
+                task_id,
+                goal.replace('"', "\\\""),
+                repo.display()
+            );
+            if wait_for_approval {
+                println!("[GATE] Waiting for human approval (--wait-for-approval)...");
+                if !wait_for_gate_resolution(store.as_ref(), &task_id, gate_name).await? {
+                    anyhow::bail!("Task {task_id} rejected or cancelled at gate '{gate_name}'");
+                }
+                live_writer.state.pending_gate = None;
+                let _ = live_writer.set_stage("running", "Gate approved; resuming coding slices");
+                let done_ids: std::collections::HashSet<String> =
+                    accumulated_outputs.keys().cloned().collect();
+                pending_dag = initial_subtasks
+                    .iter()
+                    .filter(|s| !done_ids.contains(&s.id))
+                    .cloned()
+                    .map(|mut s| {
+                        s.depends_on.retain(|dep| !done_ids.contains(dep));
+                        s
+                    })
+                    .collect();
+                continue;
+            }
+            return Ok(());
+        }
+
+        break round_report;
+    };
+    report.candidate_shas = accumulated_candidates;
+    report.outputs = accumulated_outputs;
 
     let telemetry = worker.telemetry_snapshot().await;
     println!(
@@ -2577,30 +3017,19 @@ async fn run_swarm_live(
         let _ = live_writer.set_stage("gate_failed_wip_saved", "saved WIP branch and reports");
     }
 
-    // Cleanup combiner worktree and temporary `kernel/<task_id>/*` subtask branches.
+    // Cleanup combiner worktree, export readable review .md docs, and prune temporary `kernel/<task_id>/*` branches.
     let _ = GitWorkspaceManager::remove_worktree(&repo, &combine_wt).await;
-    let temp_branch_prefix = format!("refs/heads/kernel/{task_id}");
-    if let Ok(refs_out) = Command::new("git")
-        .args([
-            "for-each-ref",
-            "--format=%(refname:short)",
-            &temp_branch_prefix,
-        ])
-        .current_dir(&repo)
-        .output()
-        .await
-    {
-        for b in String::from_utf8_lossy(&refs_out.stdout).lines() {
-            let b = b.trim();
-            if !b.is_empty() {
-                let _ = Command::new("git")
-                    .args(["branch", "-D", b])
-                    .current_dir(&repo)
-                    .output()
-                    .await;
-            }
-        }
+    let exported_docs =
+        export_review_markdown_files(&repo, &task_id, &base_sha, &combined.combined_sha)
+            .await
+            .unwrap_or_default();
+    if !exported_docs.is_empty() {
+        println!(
+            "    Exported {} readable markdown review docs under .agent-kernel/review/{task_id}/",
+            exported_docs.len()
+        );
     }
+    let _ = GitWorkspaceManager::prune_kernel_slice_branches(&repo, Some(&task_id)).await;
 
     let _ = sync_live_quotas_for_slots(store.as_ref(), &slots).await;
 

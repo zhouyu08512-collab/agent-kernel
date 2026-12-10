@@ -245,4 +245,44 @@ impl GitWorkspaceManager {
         .await?;
         Ok(())
     }
+
+    /// Prunes temporary `refs/heads/kernel/*` slice branches (all, or only for
+    /// a single `task_id`) while NEVER touching `main`, `ak/*`, or any branch
+    /// currently checked out by `HEAD` or an active worktree.
+    pub async fn prune_kernel_slice_branches(
+        repo_path: &Path,
+        task_id: Option<&str>,
+    ) -> Result<usize> {
+        let _ = Self::run_git(repo_path, &["worktree", "prune"]).await;
+        let current_branch = Self::run_git(repo_path, &["branch", "--show-current"])
+            .await
+            .unwrap_or_default();
+
+        let prefix = match task_id {
+            Some(id) => format!("refs/heads/kernel/{id}/"),
+            None => "refs/heads/kernel/".to_string(),
+        };
+        let raw_refs = Self::run_git(
+            repo_path,
+            &["for-each-ref", "--format=%(refname:short)", &prefix],
+        )
+        .await?;
+        if raw_refs.is_empty() {
+            return Ok(0);
+        }
+
+        let mut deleted = 0usize;
+        for branch in raw_refs.lines().map(str::trim).filter(|b| !b.is_empty()) {
+            if !branch.starts_with("kernel/") || branch == current_branch {
+                continue;
+            }
+            if Self::run_git(repo_path, &["branch", "-D", branch])
+                .await
+                .is_ok()
+            {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
 }

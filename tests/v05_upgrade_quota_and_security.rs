@@ -1,4 +1,6 @@
-use agent_kernel::domain::{CandidateArtifact, ModelTier, TaskPriority};
+use agent_kernel::cloud_bridge::{CloudContextPacker, MAX_REVIEW_DIFF_BYTES};
+use agent_kernel::domain::{CandidateArtifact, ModelTier, Result as KernelResult, TaskPriority};
+use agent_kernel::fact_bus::FactBus;
 use agent_kernel::git_workspace::GitWorkspaceManager;
 use agent_kernel::live_ui::start_dual_port_servers;
 use agent_kernel::quota::{ProviderSlot, QuotaLedger, SlotClass, SlotHealth};
@@ -7,6 +9,7 @@ use agent_kernel::quota_sync::{
     LiveQuotaTruth,
 };
 use agent_kernel::router::{CapabilityRouter, RoutingRequest};
+use agent_kernel::scheduler::SwarmScheduler;
 use agent_kernel::setup::{list_registered_projects_in, register_project_in, run_setup};
 use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
@@ -14,14 +17,19 @@ use agent_kernel::telemetry::{
     analyze_flight_dir, bundle_flight_reports, export_evolution_plan, propose_evolutions,
     write_flight_report, FlightReport, SubtaskFlightStats,
 };
-use agent_kernel::worker::SubtaskKind;
+use agent_kernel::worker::{AgentWorker, SubtaskKind, SubtaskSpec, WorkerContext, WorkerOutput};
+use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::process::Command;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 const V04_INIT_SQL: &str = include_str!("../migrations/sqlite/001_init.sql");
 const V04_QUOTA_SQL: &str = include_str!("../migrations/sqlite/002_quota_router.sql");
@@ -568,4 +576,413 @@ fn flight_report_scrubs_secrets_bundles_under_20kb_and_analyzes_friction() {
     let md_txt = std::fs::read_to_string(&md_path).unwrap();
     assert!(md_txt.contains("Evolution Plan"));
     assert!(md_txt.contains("SEMANTIC_REVIEW_REJECT"));
+}
+
+struct RecordingMockWorker {
+    invocations: AtomicUsize,
+    prompts_seen: Mutex<Vec<(String, String)>>,
+    delay_ms_for_slow: u64,
+}
+
+#[async_trait]
+impl AgentWorker for RecordingMockWorker {
+    fn worker_id(&self) -> &str {
+        "recording-mock"
+    }
+
+    async fn execute(
+        &self,
+        ctx: WorkerContext,
+        cancel: CancellationToken,
+    ) -> KernelResult<WorkerOutput> {
+        self.invocations.fetch_add(1, Ordering::SeqCst);
+        self.prompts_seen
+            .lock()
+            .await
+            .push((ctx.subtask.id.clone(), ctx.raw_user_prompt.clone()));
+        if ctx.subtask.id == "step-slow" {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    return Err(agent_kernel::domain::KernelError::WorkerError("cancelled by human".into()));
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms_for_slow)) => {}
+            }
+        } else if ctx.subtask.id == "step1" {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        }
+        Ok(WorkerOutput {
+            summary: format!("completed {}", ctx.subtask.id),
+            candidate_sha: None,
+            claims: vec![],
+            proposed_subtasks: vec![],
+        })
+    }
+}
+
+async fn init_temp_git_repo(path: &std::path::Path) -> String {
+    tokio::fs::create_dir_all(path).await.unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.name", "Kernel Test"],
+        vec!["config", "user.email", "kernel@test.local"],
+    ] {
+        let out = Command::new("git")
+            .args(&args)
+            .current_dir(path)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+    }
+    tokio::fs::write(path.join("README.md"), "# Test Repo\n")
+        .await
+        .unwrap();
+    GitWorkspaceManager::commit_all(path, "init").await.unwrap()
+}
+
+#[tokio::test]
+async fn strict_intent_gate_physically_blocks_implement_until_approved() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let base_sha = init_temp_git_repo(&repo).await;
+    let db_url = format!("sqlite://{}", tmp.path().join("gate-block.db").display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await.unwrap());
+    store.migrate().await.unwrap();
+
+    let task_id = "task-gate-01";
+    store
+        .create_task(
+            task_id,
+            "build gated feature",
+            &base_sha,
+            vec![],
+            vec![],
+            serde_json::json!({}),
+            3,
+        )
+        .await
+        .unwrap();
+    store
+        .set_task_gate(task_id, "intent", GateStatus::Pending, 1, None)
+        .await
+        .unwrap();
+    let lease = store
+        .acquire_or_takeover_lease(task_id, "coord", 60, false)
+        .await
+        .unwrap();
+
+    let worker = Arc::new(RecordingMockWorker {
+        invocations: AtomicUsize::new(0),
+        prompts_seen: Mutex::new(Vec::new()),
+        delay_ms_for_slow: 50,
+    });
+    let scheduler = SwarmScheduler::new(store.clone(), FactBus::new(16), worker.clone(), None)
+        .with_control_source(store.clone())
+        .with_strict_intent_gate(true);
+
+    let investigate = SubtaskSpec {
+        id: "investigate".into(),
+        kind: SubtaskKind::Investigate,
+        description: "read repo".into(),
+        depends_on: vec![],
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: false,
+        worker_override: None,
+    };
+    let implement = SubtaskSpec {
+        id: "impl".into(),
+        kind: SubtaskKind::Implement,
+        description: "write code".into(),
+        depends_on: vec!["investigate".into()],
+        hypothesis_id: None,
+        race_group: None,
+        needs_worktree: true,
+        worker_override: None,
+    };
+
+    let report1 = scheduler
+        .run_dag(
+            task_id,
+            lease.epoch,
+            repo.clone(),
+            tmp.path().join("wt1"),
+            vec![investigate, implement.clone()],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(worker.invocations.load(Ordering::SeqCst), 1);
+    assert_eq!(report1.blocked_by_gate.as_deref(), Some("intent"));
+    assert_eq!(report1.blocked_subtasks, vec!["impl".to_string()]);
+
+    // Approve Gate 1 and resume `impl`
+    store
+        .set_task_gate(task_id, "intent", GateStatus::Approved, 1, Some("human ok"))
+        .await
+        .unwrap();
+    let mut impl_resumed = implement;
+    impl_resumed.depends_on.clear();
+    let report2 = scheduler
+        .run_dag(
+            task_id,
+            lease.epoch,
+            repo,
+            tmp.path().join("wt2"),
+            vec![impl_resumed],
+        )
+        .await
+        .unwrap();
+
+    assert!(report2.blocked_by_gate.is_none());
+    assert_eq!(worker.invocations.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn scheduler_consumes_live_control_commands_inject_note_and_cancel() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let base_sha = init_temp_git_repo(&repo).await;
+    let db_url = format!("sqlite://{}", tmp.path().join("ctrl.db").display());
+    let store = Arc::new(SqliteStore::connect(&db_url).await.unwrap());
+    store.migrate().await.unwrap();
+
+    // 1. inject_note mid-run propagates to downstream subtask
+    let task_inject = "task-ctrl-inject";
+    store
+        .create_task(
+            task_inject,
+            "original goal",
+            &base_sha,
+            vec![],
+            vec![],
+            serde_json::json!({}),
+            3,
+        )
+        .await
+        .unwrap();
+    let lease1 = store
+        .acquire_or_takeover_lease(task_inject, "coord", 60, false)
+        .await
+        .unwrap();
+    let worker1 = Arc::new(RecordingMockWorker {
+        invocations: AtomicUsize::new(0),
+        prompts_seen: Mutex::new(Vec::new()),
+        delay_ms_for_slow: 50,
+    });
+    let scheduler1 = SwarmScheduler::new(store.clone(), FactBus::new(16), worker1.clone(), None)
+        .with_control_source(store.clone());
+
+    let store_bg = store.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        store_bg
+            .enqueue_control_command(task_inject, "inject_note", Some("keep latency under 5ms"))
+            .await
+            .unwrap();
+    });
+
+    let report1 = scheduler1
+        .run_dag(
+            task_inject,
+            lease1.epoch,
+            repo.clone(),
+            tmp.path().join("wt-a"),
+            vec![
+                SubtaskSpec {
+                    id: "step1".into(),
+                    kind: SubtaskKind::Investigate,
+                    description: "step1".into(),
+                    depends_on: vec![],
+                    hypothesis_id: None,
+                    race_group: None,
+                    needs_worktree: false,
+                    worker_override: None,
+                },
+                SubtaskSpec {
+                    id: "step2".into(),
+                    kind: SubtaskKind::Investigate,
+                    description: "step2".into(),
+                    depends_on: vec!["step1".into()],
+                    hypothesis_id: None,
+                    race_group: None,
+                    needs_worktree: false,
+                    worker_override: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report1.injected_notes,
+        vec!["keep latency under 5ms".to_string()]
+    );
+    let seen = worker1.prompts_seen.lock().await;
+    let step2_prompt = seen
+        .iter()
+        .find(|(id, _)| id == "step2")
+        .map(|(_, p)| p.clone())
+        .unwrap();
+    assert!(step2_prompt.contains("[Director Live Note]: keep latency under 5ms"));
+
+    // 2. cancel mid-run stops running slow worker cleanly
+    let task_cancel = "task-ctrl-cancel";
+    store
+        .create_task(
+            task_cancel,
+            "slow goal",
+            &base_sha,
+            vec![],
+            vec![],
+            serde_json::json!({}),
+            3,
+        )
+        .await
+        .unwrap();
+    let lease2 = store
+        .acquire_or_takeover_lease(task_cancel, "coord", 60, false)
+        .await
+        .unwrap();
+    let worker2 = Arc::new(RecordingMockWorker {
+        invocations: AtomicUsize::new(0),
+        prompts_seen: Mutex::new(Vec::new()),
+        delay_ms_for_slow: 5_000,
+    });
+    let scheduler2 = SwarmScheduler::new(store.clone(), FactBus::new(16), worker2, None)
+        .with_control_source(store.clone());
+
+    let store_cancel = store.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        store_cancel
+            .enqueue_control_command(task_cancel, "cancel", None)
+            .await
+            .unwrap();
+    });
+
+    let report2 = scheduler2
+        .run_dag(
+            task_cancel,
+            lease2.epoch,
+            repo,
+            tmp.path().join("wt-b"),
+            vec![SubtaskSpec {
+                id: "step-slow".into(),
+                kind: SubtaskKind::Investigate,
+                description: "slow".into(),
+                depends_on: vec![],
+                hypothesis_id: None,
+                race_group: None,
+                needs_worktree: false,
+                worker_override: None,
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(report2.cancelled_by_human);
+    assert_eq!(report2.metrics.tasks_completed, 0);
+}
+
+#[tokio::test]
+async fn review_diff_packer_enforces_byte_budget_and_branch_pruner_cleans_orphans() {
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let base_sha = init_temp_git_repo(&repo).await;
+
+    let big_line =
+        "<div>Line of generated HTML with UTF-8 中文内容 to test truncation cleanly</div>\n";
+    let huge_html = big_line.repeat(2000);
+    tokio::fs::create_dir_all(repo.join("design"))
+        .await
+        .unwrap();
+    tokio::fs::write(repo.join("design/huge.html"), &huge_html)
+        .await
+        .unwrap();
+    let head_sha = GitWorkspaceManager::commit_all(&repo, "add huge html")
+        .await
+        .unwrap();
+
+    let db_url = format!("sqlite://{}", tmp.path().join("pack.db").display());
+    let store = SqliteStore::connect(&db_url).await.unwrap();
+    store.migrate().await.unwrap();
+    store
+        .create_task(
+            "t-pack",
+            "big html diff",
+            &base_sha,
+            vec![],
+            vec![],
+            serde_json::json!({}),
+            3,
+        )
+        .await
+        .unwrap();
+    let bundle = store.build_handoff_bundle("t-pack").await.unwrap();
+
+    let pkg = CloudContextPacker::pack_review_bundle(&repo, &bundle, &base_sha, &head_sha)
+        .await
+        .unwrap();
+    assert!(pkg.git_diff.contains("=== git diff --stat ==="));
+    assert!(pkg.git_diff.contains("TRUNCATED"));
+    assert!(
+        pkg.git_diff.len() <= MAX_REVIEW_DIFF_BYTES + 2048,
+        "git_diff len={} exceeded budget",
+        pkg.git_diff.len()
+    );
+
+    // Create orphan `kernel/*` branches and an `ak/*` delivery branch, then prune orphans.
+    for br in [
+        "kernel/task-old/slice-a",
+        "kernel/task-old/slice-b",
+        "ak/task-old",
+    ] {
+        let out = Command::new("git")
+            .args(["branch", br, &head_sha])
+            .current_dir(&repo)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+    }
+    let deleted = GitWorkspaceManager::prune_kernel_slice_branches(&repo, None)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 2);
+
+    let remaining = Command::new("git")
+        .args(["branch", "--list"])
+        .current_dir(&repo)
+        .output()
+        .await
+        .unwrap();
+    let rem_txt = String::from_utf8_lossy(&remaining.stdout);
+    assert!(!rem_txt.contains("kernel/task-old"));
+    assert!(rem_txt.contains("ak/task-old"));
+    assert!(rem_txt.contains("main"));
+
+    // Verify 17421 preview server serves `.agent-kernel/review/.../GATE_BRIEF.md` safely and blocks traversal.
+    let review_dir = repo.join(".agent-kernel/review/t-pack");
+    tokio::fs::create_dir_all(&review_dir).await.unwrap();
+    tokio::fs::write(review_dir.join("GATE_BRIEF.md"), "# Gate Brief OK\n")
+        .await
+        .unwrap();
+    let mut handle = start_dual_port_servers(repo, db_url, Some("HEAD".into()), 0, 0)
+        .await
+        .unwrap();
+    let (ok_status, ok_resp) = send_raw_http(
+        handle.preview_port,
+        "GET /.agent-kernel/review/t-pack/GATE_BRIEF.md HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(ok_status, 200);
+    assert!(ok_resp.contains("Gate Brief OK"));
+
+    let (trav_status, _) = send_raw_http(
+        handle.preview_port,
+        "GET /.agent-kernel/review/../kernel.db HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(trav_status, 400);
+    handle.shutdown();
 }

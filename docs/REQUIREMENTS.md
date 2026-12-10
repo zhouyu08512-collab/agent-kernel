@@ -70,14 +70,14 @@
 ## 三、50 年架构演进与人类可视化协同需求（v0.5a → v1.0+）
 
 ### REQ-013：每轮人类可读产物摘要（Round Digest）与前端/设计稿即时预览（Live Artifact Preview）
-- **状态**：`Planned v0.5a`（高优先级）
+- **状态**：`Done`（v0.5a / v0.5b 已落地 `RoundDigest` + `17421` 严格 CSP 隔离预览服务，详见 [BUG-009](./BUGLOG.md#bug-009)）
 - **背景与痛点**：多轮收敛期间（如审查分数 `0.48 → 0.72 → 0.80` 推进），系统如果只吐出抽象得分和内部文件数，人类无法一眼看清这一轮到底新增/改好了什么，更无法直接体验或查看前端原型（`index.html`）和设计图，存在高额“方向跑偏盲跑”风险（详见 [BUG-009](./BUGLOG.md#bug-009)）。
 - **详细要求**：
   1. **每轮增量摘要（Round Digest）**：每次合成与验收后自动输出人类可读摘要——新增/修改文件分组列表、相比上一轮已修复的 P0/P1、以及当前剩余待决项；
-  2. **即时本地静态预览（Live Artifact Preview）**：只要当前合成树产出包含 HTML/前端原型（如 `index.html`）、SVG/图片/设计稿或 Markdown/Mermaid 文档，`agent-kernel ui` 与控制台自动挂载当前合成树静态预览路由（如 `http://127.0.0.1:<port>/preview/<task_id>/...`），让人类在第 1 轮就能点开直接操作界面和审阅设计图，10 秒决定纠偏或放行。
+  2. **即时本地静态预览（Live Artifact Preview）**：只要当前合成树产出包含 HTML/前端原型（如 `index.html`）、SVG/图片/设计稿或 Markdown/Mermaid 文档，`agent-kernel ui` 与控制台自动挂载当前合成树静态预览路由（`http://127.0.0.1:17421/`），让人类在第 1 轮就能点开直接操作界面和审阅设计图，10 秒决定纠偏或放行。
 
 ### REQ-014：边际收敛控制器与 P0/P1/P2 分级门禁（Convergence Governor）
-- **状态**：`Planned v0.5a`
+- **状态**：`Planned v0.6b`（详见 [ROADMAP_CHECKLIST.md](./ROADMAP_CHECKLIST.md#t-05)）
 - **详细要求**：
   1. **三级严重度分级**：语义审查将问题严格分为 `P0`（安全风险/数据损坏/测试失败/硬契约破坏，必须拦）、`P1`（主路径功能缺口）、`P2`（风格与边界微观精修建议，默认不阻断放行）；
   2. **收益递减刹车**：当 `P0 = 0`、硬测试全绿，且得分增量进入收益递减区（如 `Δscore < 阈值` 或达到预算/轮次阈值）时自动停手询问人类——「已达可交付线（附 P2 清单），立即签收 `ak/<task_id>` 还是追加 1 轮精修？」，杜绝后期为微观细节烧穿周限额（详见 [BUG-010](./BUGLOG.md#bug-010)）。
@@ -103,7 +103,7 @@
 - **详细要求**：任何外部 AI 仅拥有“提交候选/提议动作”权限，物理隔离放行权与不可逆外部执行权以防提示词注入越权；每次通过门禁的 `ak/<task_id>` 自动打包不可篡改的机器可验证明 `Proof Bundle`（含原话哈希、基线/候选哈希、独立检查器版本哈希与结果、异构审查摘要与人类审批签名），作为企业审计与商业授权的核心能力。
 
 ### REQ-020：意图参考锚点（Reference Anchors）、真实运行切片优先与第 1 轮方向确认门禁（Gate 0）
-- **状态**：`Planned v0.5a`（最高优先级）
+- **状态**：`Partial (CLI 参数与提示词锚点已落地 v0.5a)` / `Planned v0.6b (Gate 0 强制卡点)`（最高优先级）
 - **背景与痛点**：仅靠文字需求容易出现“7 轮跑出 0.95 高分，但实际页面/产品形态和用户设想相差甚远”的问题（详见 [BUG-011](./BUGLOG.md#bug-011)）。
 - **详细要求**：
   1. **多模态意图锚定**：任务入口新增 `--ref-image <路径...>`（视觉/参考产品截图，如对标软件界面）、`--fixture <真实素材...>`（真实视频/音频/数据样本）与显式 `anti_patterns`（禁止项清单，如“禁止 CSS 假占位、禁止过度紫黑霓虹堆砌、禁止空黑边”）。
@@ -112,7 +112,7 @@
      - 对真实工程研发，强制**真实可运行最小垂直切片优先**（先在真实工程里看到跑通的效果，再并发扩功能）。
 
 ### REQ-021：多模态真机视觉验收（Visual Reality Critic）与“产品结果优先于纸面细节”评分准则
-- **状态**：`Planned v0.5a`（最高优先级）
+- **状态**：`Planned v0.6b`（最高优先级）
 - **详细要求**：
   1. **告别盲评，用真实截图验 UI**：凡交付物涉及前端/HTML/桌面 UI，独立验收阶段自动启动无头浏览器加载当前合成树页面，检查控制台错误与主功能交互，采集真实桌面/窄屏截图并连同 `--ref-image` 送入多模态视觉审查，直接核验屏占比、素材真实性、控件密度与风格一致度；
   2. **重构 `policies/reviewer.md` 权重（Outcome over Pedantry）**：
@@ -122,7 +122,7 @@
      - **硬防作弊锁**：若前 50% 未达标，即使内部 Schema 全对、测试全绿，审查总分上限强制锁死在 **`<= 0.50`** 并直接指出核心产品差距，彻底杜绝“内部自嗨 0.95 分”。
 
 ### REQ-022：渐进锁定漏斗与分阶段预算闸门（Progressive Lock-In Funnel & Stage Budget Gate）
-- **状态**：`Planned v0.5a / v0.5b`（最高优先级架构铁律）
+- **状态**：`Planned v0.6b`（最高优先级架构铁律）
 - **核心原则**：严禁在模糊意图上直接释放全功率并发与多轮迭代；内核强制按 **4 道不可逾越的锁** 逐步收缩失误半径，人类逐层校对签收后才解锁下一层高算力预算，让“耗费千万 Token 却得到南辕北辙产物”在结构上成为不可能：
   1. **Lock 0（意图与红线锁，预算 `< 2%`）**：开跑前输出半页纸结构化决策卡（目标类型：真运行软件 vs 概念原型；参考基准图 `--ref-image`；真实测试素材 `--fixture`；3 条绝对禁止项 Anti-Patterns），人类确认后生成不可变 **`IntentLock`**。
   2. **Lock 1（视觉与布局锁，预算 `< 8%`）**：凡涉及 UI / 前端 / 可视化产物，优先以低成本并发出 A/B 极简视觉骨架真机截图，并与参考图并排对照展示；支持 2~3 次短评快速微迭代校对（`CalibrationDelta`），锁定布局比例、配色与控件密度后生成不可变 **`VisualLock`**。未签收 `VisualLock` 前，内核物理拒绝进入大规模并发编码。
@@ -152,5 +152,76 @@
 - **详细要求**：
   1. **Apple macOS Sequoia HIG 视觉规范**：自适应浅色/深色主题（`<meta name="color-scheme" content="light dark">` + `light-dark()` 双模令牌 + 无闪烁首屏脚本 + 两态主题切换）、顶部分段标签栏（遵循无障碍 `tablist` / `hidden="until-found"` 与防截断横向滚动）、圆角白色分组列表（Magpie 同款卡片质感）、原生 `switch` 开关与原生 `<progress>` 进度条。
   2. **Google A2UI v1.0 声明式界面流（`GET /api/a2ui/surface`）**：内核以 `createSurface` + 扁平邻接表 `updateComponents` + JSON Pointer `updateDataModel` 下发白名单组件描述，前端通过零 `innerHTML` 的安全 DOM 构造器 `renderA2uiSurface` 实时渲染，隔离 Agent UI 生成风险。
+
+---
+
+## 四、v0.6+ 可靠性、决策收件箱与协议升级需求（待真实项目测试后按清单推进）
+
+> 完整有序排期、涉及文件与验收标准见：[ROADMAP_CHECKLIST.md](./ROADMAP_CHECKLIST.md)。
+
+### REQ-026：断网自动等待自愈与跨重启断点续跑（`NetworkOffline` + `agent-kernel resume`）
+- **状态**：`Planned v0.6a`（P0 最高优先级，详见 [BUG-012](./BUGLOG.md#bug-012)）
+- **详细要求**：
+  1. **错误语义严格分离**：在 `src/worker.rs`、`src/router.rs` 与外置适配器新增 `AdapterOutcome::NetworkOffline`。断网属于整机离线故障，**严禁将槽位标为 `Exhausted / Cooldown`，严禁累加 `max_handoffs`，并立即退还当前预扣额度**。
+  2. **消除假心跳误判**：适配器不再无条件每 15s 盲发心跳；心跳绑定子进程实际 I/O 活跃度，避免 TCP 半开挂死屏蔽 Watchdog。
+  3. **短断网自动等 + 长断网 `resume`**：
+     - 捕获 `NetworkOffline` 后立刻保存安全 `DirtyWip`（`refs/agent-kernel/wip/...`）并切入 `TaskStage::WaitingNetwork`；在 `--offline-wait-secs` 窗口内按 `5s → 10s → 30s` 轻量探活（0 Token），网络恢复后沿用原槽位保留 Prompt Cache 继续；
+     - 超过等待上限、合盖休眠或进程终止后，持久化 `SuspensionRecord(PauseReason::NetworkOffline)` 与已完成切片记录；恢复联网后运行 `agent-kernel resume --repo <repo> --task <task_id>` 仅续跑未完成切片，并保留 `base_sha + wip_sha` 双视图防半成品毒代码污染。
+
+### REQ-027：「静默执行 + 10 秒决策收件箱（Decision Inbox）」与行级 Diff 精准批注
+- **状态**：`Planned v0.6c`（P0 / P1，净室借鉴 [tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 高收益交互范式）
+- **详细要求**：
+  1. **静默自治 + 4 类关键帧 A2UI 决策卡**：平时保持最小存在感，只在 **Gate 0 方向校准（参考图 vs 实机截图并排对比）**、**歧义拍板**、**熔断告警**、**最终证据签收** 4 类时刻向控制台置顶推送标准 Google A2UI v1.0 决策卡。
+  2. **三栏轻量化信息架构**：左栏按「运行中 / 待拍板 / 已交付」分组展示 `projects.json` 多仓库；中栏展示事件流与决策卡（支持与事件流分离的待发纠偏指令队列）；右栏常驻 `Workspace Rail`（5h/Weekly 余量 + 本轮修改文件列表与 `+N / -M` 行数）。
+  3. **只读行级 `DiffViewer` + 精准纠偏**：点击右栏文件内联展开 `base..delivery` 只读 Hunks，点选代码行添加评论自动拼接 `[file:path#Lxx-Lyy] <说明>` 发往 `POST /api/control` (`inject_note`)；保持流式事件行零入场动画，拒绝重度 Electron/聊天室扩张。
+
+### REQ-028：SSE 增量事件流、Capability 协商与原生引擎探针加固
+- **状态**：`Planned v0.6c / v0.7`（P1）
+- **详细要求**：
+  1. 用轻量 SSE 增量事件流（`GET /api/events/stream`）+ Capability 字段协商替代 2.5s 全量轮询。
+  2. 升级 Codex（JSON-RPC `account/read` + `account/rateLimits/read`）与 Antigravity（ACP 事件流 + 本地服务配额探针），引入切号作用域签名防止跨号脏配额，强制保障**探针超时/取消绝不杀停正在工作的共享 Worker**，并记录 `thread_id` / `conversation_id` 检查点。
+
+### REQ-029：轻量 PWA `--bind-lan` 手机扫码审批与只读 DAG 依赖拓扑图
+- **状态**：`Planned v0.7`（P2）
+- **详细要求**：
+  1. 复用现有响应式 PWA，显式 `--bind-lan` 配合一次性高强度 Bearer Token 扫码授权即可用手机查看实机截图/Diff 与审批 `ak/<task_id>`（绝不新增原生 App 维护负担）。
+  2. 新增只读 DAG 依赖拓扑视图，直观展现 `--plan` 与 `run-swarm` 的切片依赖和合入状态。
+
+### REQ-030：全链路模型型号与思考档位透明化（Model & Effort Pinning + Live Observability）
+- **状态**：`Planned v0.6a`（P0 最高优先级，详见 [BUG-013](./BUGLOG.md#bug-013)）
+- **详细要求**：
+  1. **显式配置与按角色覆盖**：`providers.toml` 的 `[[slots]]` 新增可选 `model` 与 `reasoning_effort` 字段（并支持 `[roles.<role>]` 与 CLI 按角色/切片覆盖，例如让 `Investigate` 用轻量高速型号、`Implement` / `SemanticReview` 用顶配高思考档位）。
+  2. **原生 CLI 透传与可用模型发现**：
+     - [codex_adapter.sh](../adapters/codex_adapter.sh) 透传 `-m <model>` 与 `-c model_reasoning_effort=<effort>`；
+     - [agy_adapter.sh](../adapters/agy_adapter.sh) 透传 `--model <model>` 与 `--effort <none|low|medium|high|xhigh|max>`；
+     - `agent-kernel detect` / `doctor` 探测 `agy models` 与 Codex 默认/可用模型列表，并支持在控制台直接查看与切换。
+  3. **全链路真实模型回传与留痕（拒绝黑盒）**：
+     - 适配器 JSONL 事件规范新增 `model_resolved` / `usage` 扩展字段，统一上报 `requested_model`、`actual_model`（从 Codex/AGY 原生输出提取真实落地模型 ID）与 `reasoning_effort`；
+     - `LiveSubtaskState`（Mission Control `Agent` / `会话` 页与 `agent-kernel watch`）、`SubtaskFlightStats`（`flight-*.json` 黑匣子）、`HANDOFF.md` 与 `AUDIT_REPORT.md` 全部强制展示真实执行模型与档位（如 `codex-local · gpt-5.x (high)` / `antigravity-local · gemini-x-pro (medium)`）。
+
+---
+
+## 五、`v0.6.0-alpha` 刚性交付底座需求（已实现并闭环验证）
+
+### REQ-031：物理阻塞式硬闸门（Gate 1）、调度器实时控制消费与控制台审批卡片
+- **状态**：`Done`（`v0.6.0-alpha` 已落地 · 源自 [BUG-014](./BUGLOG.md#bug-014) · 排期：[ROADMAP `T-00a`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑)）
+- **详细要求**：
+  1. **调度器物理闸门与控制闭环（[src/scheduler.rs](../src/scheduler.rs)）**：通过 `RuntimeControlSource` trait 实时消费 `pause` / `resume` / `cancel` / `inject_note` / `approve_gate` / `reject_gate`；当 `enforce_intent_gate = true` 且 `intent` 闸门未处于 `Approved`/`NotApplicable` 时，物理阻断 `Implement`、`RacePrototype` 与 `SemanticReview` 派发（允许只读 `Investigate`/`AmbiguityHunter` 先行完成），返回可恢复状态而非误报死锁。
+  2. **停机简报与恢复 CLI（[src/main.rs](../src/main.rs)）**：默认开启 Gate 1，`run-swarm` / `run-live` 暂停前生成可读简报 `.agent-kernel/review/<task_id>/GATE_BRIEF.md` 并触发 OS 通知；提供 `agent-kernel approve-gate`、`reject-gate`、`--resume-task`、`--wait-for-approval` 与受控 `--auto-approve-intent`；同步修订 [SKILL.md](../skills/agent-kernel/SKILL.md) 严禁 AI 在新功能或 UI 任务私自绕过闸门。
+  3. **独立审批界面与隔离预览（[src/live_ui.rs](../src/live_ui.rs)）**：Mission Control `17420` 顶部提供 `Approval Gate` 置顶审批横幅、`Cancel` 按钮与 A2UI `approveGateBtn`/`rejectGateBtn` 组件；`17421` 预览服务经路径逃逸校验后安全只读提供 `.agent-kernel/review/` 文档查阅。
+
+### REQ-032：`SemanticReview` 审查 Diff 字节预算上限、临时分支自动清理与 `.md` 文档可读导出
+- **状态**：`Done`（`v0.6.0-alpha` 已落地 · 源自 [BUG-015](./BUGLOG.md#bug-015) · 排期：[ROADMAP `T-00b` / `T-00d`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑)）
+- **详细要求**：
+  1. **48 KiB Diff 预算保护（[src/cloud_bridge.rs](../src/cloud_bridge.rs)）**：`CloudContextPacker::pack_review_bundle` 强制前置 `git diff --stat` 并对正文做 `MAX_REVIEW_DIFF_BYTES = 48 * 1024` UTF-8 字符边界安全截断，杜绝单次审查吞噬数百万 Token。
+  2. **零残枝自动清理（[src/git_workspace.rs](../src/git_workspace.rs)）**：`GitWorkspaceManager::prune_kernel_slice_branches` 清理临时 `refs/heads/kernel/*` 分支且绝不触碰 `main`、`ak/*` 与活跃检出分支；接入 `run-live`、`run-swarm` 与 `doctor --fix`。
+  3. **`.md` 产物自动可读导出（[src/main.rs](../src/main.rs)）**：任务合入验证树后自动抽取变更 `.md` 与 `INDEX.md` 至 `.agent-kernel/review/<task_id>/`；对 `cutkernel` 存量 `ak/task-bdae027c` 调研文档与 20+ 残枝完成一次性整理落地。
+
+### REQ-033：双向互链分责 `.md` 治理规范与「宿主对话 + 2MB 独立导演伴侣」交互定型
+- **状态**：`Done`（`v0.6.0-alpha` 已落地 · 排期：[ROADMAP `T-00c`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑)）
+- **详细要求**：
+  1. **TaroBird vs Grok Bot 融合裁决（[docs/research/interaction-paradigm-decision.md](./research/interaction-paradigm-decision.md)）**：明确拒绝重型 Electron IM 聊天工作台与 12 窗监控墙；确立对话留宿主、独立轻量原生程序 `agent-kernel-hud`（~2MB）承担 10 秒导演审批收件箱与跨宿主权限隔离（对齐 Grok Bot 的外部 HITL Gate + Live Preview 与 TaroBird 的三栏/行级 Diff 批注精华）。
+  2. **多文档分责互链（[AGENTS.md](../AGENTS.md)）**：锁定「[BUGLOG.md](./BUGLOG.md) ↔ [REQUIREMENTS.md](./REQUIREMENTS.md) ↔ [ROADMAP_CHECKLIST.md](./ROADMAP_CHECKLIST.md) ↔ [docs/research/](./research/) ↔ [SKILL.md](../skills/agent-kernel/SKILL.md)」单责边界与同步更新规则，做到发现即双写、闭环即同更。
+
 
 

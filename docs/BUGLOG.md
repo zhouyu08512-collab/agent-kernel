@@ -59,10 +59,10 @@
 ---
 
 ### BUG-009：迭代过程只显示抽象评分（如 `0.48 → 0.72 → 0.80`），缺乏人类可读产物摘要与前端/设计稿即时预览
-- **状态**：`Open` → **计划于 v0.5a 修复（高优先级，REQ-013）**
+- **状态**：`Fixed`（v0.5a / v0.5b 已落地 `RoundDigest` + `17421` 隔离预览端，REQ-013）
 - **发现时间**：2026-12-09（真实多轮实战反馈）
 - **实测证据**：连续运行 5 轮已产出 3,261 行 `design/prototype/index.html` 与多份架构/UX 设计稿，但用户全程只能看见分数推进，既不知道每轮具体改变了什么，也无法点击打开当前前端原型或设计图预览，存在极高的“方向跑偏盲跑”风险。
-- **永久解决方案（REQ-013）**：每轮自动生成人类可读的「本轮增量摘要（Round Digest）」，并在检测到合成树含 HTML/前端原型/图片/设计文档时由 `agent-kernel ui` 自动提供本地静态预览路由与直达链接，让用户在第 1 轮即可直接上手预览并决定是否纠偏或签收。
+- **永久解决方案（REQ-013）**：每轮自动生成人类可读的「本轮增量摘要（Round Digest）」，并在检测到合成树含 HTML/前端原型/图片/设计文档时由 `agent-kernel ui` 自动提供 `17421` 严格 CSP 隔离预览与直达链接，让用户在第 1 轮即可直接上手预览并决定是否纠偏或签收。
 
 ---
 
@@ -86,6 +86,54 @@
   3. **审查器盲评与 Goodhart 定律**：`SemanticReview` 只看纯文本 diff 和 JSON Schema，从未真实渲染浏览器截图对比；同时评分权重把内部 Schema 细节（有理数分母、字段 naming）排在产品真实可用性之前，导致模型“顺着测试和审查标准疯狂刷到 0.95 分”，而真实产品感极差；
   4. **缺少第 1 轮强制方向确认门禁**：第 1 轮输出原型方向就已偏离用户想象，但未强制停下让人类看一眼截图/预览拍板，导致后续 6 轮在偏离的方向上越跑越精、越烧越多。
 - **永久解决方案（REQ-020 / REQ-021 / REQ-022）**：以四阶段**渐进锁定漏斗与分阶段预算闸门（`REQ-022`）**为主轴（Lock 0 `IntentLock` `<2%` → Lock 1 `VisualLock` `<8%` 真实 A/B 视觉截图反复微迭代校对 → Lock 2 `SkeletonLock` `<25%` 真运行垂直切片优先 → Lock 3 全量并发 + Visual Regression / Anti-Mock / 收敛刹车棘轮），配合 `--ref-image` / `--fixture` 参考锚点与多模态真机视觉审查权重锁（未达标总分封顶 `<= 0.50`），从机制上杜绝盲跑浪费千万级 Token。
+
+---
+
+### BUG-012：长任务执行中途断网直接失败退出，且 15s 固定假心跳掩盖 TCP 半开卡死
+- **状态**：`Open` → **计划于 v0.6a 修复（P0 最高优先级，[REQ-026](./REQUIREMENTS.md#req-026) · [ROADMAP `T-01~T-03`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损p0--方案-a-首站)）**
+- **发现时间**：2026-12-10（代码审计确认 `src/router.rs` + `adapters/codex_adapter.sh` + `adapters/agy_adapter.sh`）
+- **实测证据与根因分析**：
+  1. `codex_adapter.sh` 与 `agy_adapter.sh` 当前只识别 `429 / quota / rate_limit`；一旦遇到断网（DNS 失败、`ECONNRESET`、`stream disconnected`），CLI 非零退出后会被内核判定为 `AdapterOutcome::Failed`（`src/router.rs`），导致整轮 Swarm 直接报错中止、未及时落盘 `DirtyWip`，且缺乏 `agent-kernel resume` 跳过已完成兄弟切片的机制；
+  2. 两份脚本内的后台循环每 15s 无条件输出 `{"event":"heartbeat"}`，若断网使底层 CLI 卡死在 TCP 半开连接里，假心跳会持续给 Watchdog 续命，既不会切入离线等待也无法及时熔断保存现场。
+- **永久解决方案（REQ-026）**：引入独立的 `AdapterOutcome::NetworkOffline`（不标黑槽位、不计入 `max_handoffs`、立即退还预扣），将假心跳绑定到子进程真实 I/O 活跃度，并在短断网时保存 `DirtyWip` 后进入 `WaitingNetwork` 指数探活自愈；超长断网或重启后通过 `agent-kernel resume` 跳过已完成切片无损续跑。
+
+---
+
+### BUG-013：底层调用 Codex / Antigravity 的实际模型型号与思考档位完全黑盒（不可指定、不可观测、不可留痕）
+- **状态**：`Open` → **计划于 v0.6a 修复（P0 最高优先级，[REQ-030](./REQUIREMENTS.md#req-030) · [ROADMAP `T-04-model`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损p0--方案-a-首站)）**
+- **发现时间**：2026-12-10（真实项目实测与源码审计确认）
+- **实测证据与根因分析**：
+  1. [codex_adapter.sh](../adapters/codex_adapter.sh) 当前固定传 `--ignore-user-config` 且未传入 `-m <model>` 与 `-c model_reasoning_effort=...`，会直接跳过用户在 `~/.codex/config.toml` 配置的默认模型；
+  2. [agy_adapter.sh](../adapters/agy_adapter.sh) 当前未传入 `--model <model>` 与 `--effort <level>`，也未调用 `agy models` 探测可用模型目录；
+  3. 两个适配器在解析 stdout JSON 时只上报 `thread_id`/`conversation_id` 与 `usage`，未上报实际落地的模型型号与思考档位；`ProviderSlot`、`LiveSubtaskState`、`SubtaskFlightStats`、`HANDOFF.md` 与 Mission Control 界面全链路只显示槽位名（`codex-local` / `antigravity-local`），无法判断调用的是顶配模型还是轻量模型，也无法按角色分级控成本。
+- **永久解决方案（REQ-030）**：支持在 `providers.toml` 槽位、角色策略与 CLI 参数显式指定 `model` 与 `reasoning_effort`；适配器透传 `codex -m / -c model_reasoning_effort` 与 `agy --model / --effort` 并回传 `requested_model` / `actual_model`；控制台、终端 `watch`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json` 全链路清晰展示真实执行模型与档位。
+
+---
+
+### BUG-014：`intent` 审批闸门被硬编码放行，且 `consume_control_commands` / `list_task_gates` 在调度器运行时零调用（控制台审批与中途干预失灵）
+- **状态**：`Fixed`（**`v0.6.0-alpha` 已修复**，[REQ-031](./REQUIREMENTS.md#req-031) · [ROADMAP `T-00a`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑) · 自动化测试：`strict_intent_gate_physically_blocks_implement_until_approved`、`scheduler_consumes_live_control_commands_inject_note_and_cancel`）
+- **发现时间**：2026-12-10（源码静态审计 + `cutkernel` 实测复盘）
+- **实测证据与根因分析**：
+  1. `src/main.rs` 的 `run_live_multi_platform` 与 `run_swarm_live` 无条件写死 `store.set_task_gate(&task_id, "intent", GateStatus::Approved, 1, None)`，导致无需人类确认直接进入编码；
+  2. 全仓检索证实 `SqliteStore::list_task_gates` 与 `consume_control_commands` 除定义和单元测试外 **0 个运行时调用者**：用户在 `agent-kernel ui` 或 CLI 发出的 `pause` / `resume` / `inject_note` 只进了 SQLite 表，`SwarmScheduler::run_dag` 根本没有消费。
+- **永久解决方案（REQ-031）**：
+  - 在 `src/scheduler.rs` 引入 `RuntimeControlSource` trait 与 `enforce_intent_gate`：轮询实时控制指令（`pause`/`resume`/`cancel`/`inject_note`/`approve_gate`/`reject_gate`），并在 `intent` 未签批前物理阻止 `Implement | RacePrototype | SemanticReview` 派发（允许 `Investigate`/`AmbiguityHunter` 先产出简报）；
+  - 在 `src/main.rs` 默认启用硬闸门，停机产出 `.agent-kernel/review/<task_id>/GATE_BRIEF.md` 并发送 OS 通知，新增 `approve-gate`、`reject-gate`、`--resume-task`、`--wait-for-approval` 与显式 `--auto-approve-intent`；
+  - 在 `src/live_ui.rs` 新增顶部 `Approval Gate` 置顶审批横幅、`Cancel` 控制，以及 `17421` 对 `.agent-kernel/review/` 的安全只读预览支持。
+
+---
+
+### BUG-015：`SemanticReview` 审查 Diff 未设大小上限单轮烧 3.19M Token，且 `cutkernel` 遗留 20+ 临时 `kernel/*` 残枝、`.md` 调研文档被锁在 Git 分支里无法直接翻阅
+- **状态**：`Fixed`（**`v0.6.0-alpha` 已修复**，[REQ-032](./REQUIREMENTS.md#req-032) · [ROADMAP `T-00b` / `T-00d`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑) · 自动化测试：`review_diff_packer_enforces_byte_budget_and_branch_pruner_cleans_orphans`）
+- **发现时间**：2026-12-10（`cutkernel` 实战黑匣子与分支审计）
+- **实测证据与根因分析**：
+  1. `CloudContextPacker::pack_review_bundle`（`src/cloud_bridge.rs`）将完整 `git diff base_sha verified_sha` 无裁剪塞入评审包，导致单次 8,768 行 HTML 的 `SemanticReview` 消耗高达 `3,190,112` Token；
+  2. 异常退出或多次重试后，目标仓库残留大量 `refs/heads/kernel/task-*` 临时切片分支，`doctor --fix` 仅清 worktree 未清理临时分支；
+  3. Swarm 产出的 `docs/research/*.md` 与架构报告停留在 `ak/<task_id>` 分支内，人类无法直接在工作区目录翻阅。
+- **永久解决方案（REQ-032）**：
+  - `CloudContextPacker::pack_review_bundle` 增加 `MAX_REVIEW_DIFF_BYTES = 48 KiB` + `git diff --stat` + UTF-8 字符边界安全截断；
+  - 新增 `GitWorkspaceManager::prune_kernel_slice_branches`（清理 `kernel/*`，严禁触碰 `main` 与 `ak/*`），接入 `run-live` / `run-swarm` 收尾与 `doctor --fix`；
+  - 新增 `export_review_markdown_files` 将变更 `.md` 文档与索引自动导出至 `.agent-kernel/review/<task_id>/`，并对 `cutkernel` 完成历史残枝清理与文档导出。
 
 ---
 

@@ -12,7 +12,7 @@ use tokio::sync::{oneshot, RwLock};
 use crate::domain::{KernelError, Result};
 use crate::quota::{QuotaLedger, SlotSnapshot};
 use crate::setup::{list_registered_projects, register_project};
-use crate::store::sqlite::{ControlCommandRecord, SqliteStore};
+use crate::store::sqlite::{ControlCommandRecord, GateStatus, SqliteStore, TaskGateRecord};
 use crate::store::KernelStore;
 use crate::telemetry::{propose_evolutions, EvolutionProposal};
 
@@ -89,6 +89,10 @@ pub struct LiveTaskState {
     pub digest: Option<RoundDigest>,
     pub subtasks: Vec<LiveSubtaskState>,
     pub note: Option<String>,
+    #[serde(default)]
+    pub pending_gate: Option<String>,
+    #[serde(default)]
+    pub review_dossier_path: Option<String>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -122,6 +126,8 @@ impl LiveEventWriter {
             digest: None,
             subtasks: Vec::new(),
             note: None,
+            pending_gate: None,
+            review_dossier_path: None,
             updated_at: Utc::now(),
         };
         let writer = Self {
@@ -580,6 +586,35 @@ async fn handle_preview_connection(
         .await;
         return;
     };
+    if rel.starts_with(".agent-kernel/review/") {
+        let review_root = repo.join(".agent-kernel").join("review");
+        if let (Ok(canon_root), Ok(canon_file)) =
+            (review_root.canonicalize(), repo.join(&rel).canonicalize())
+        {
+            if canon_file.starts_with(&canon_root) && canon_file.is_file() {
+                if let Ok(bytes) = tokio::fs::read(&canon_file).await {
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        content_type_for_path(&rel),
+                        &csp_headers,
+                        &bytes,
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
+        write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            &csp_headers,
+            b"Review artifact not found",
+        )
+        .await;
+        return;
+    }
     let spec = format!("{git_ref}:{rel}");
     let out = Command::new("git")
         .args(["show", &spec])
@@ -652,6 +687,7 @@ struct ControlStatePayload {
     live_state: Option<LiveTaskState>,
     recent_events: Vec<LiveEvent>,
     snapshots: Vec<SlotSnapshot>,
+    pending_gates: Vec<TaskGateRecord>,
     evolution_proposals: Vec<EvolutionProposal>,
     preview_origin: String,
     control_origin: String,
@@ -684,6 +720,12 @@ pub fn build_a2ui_surface_messages(
         .and_then(|s| s.score)
         .map(|v| format!("{v:.2}"))
         .unwrap_or_else(|| "-".to_string());
+    let pending_gate = live_state
+        .and_then(|s| s.pending_gate.as_deref())
+        .unwrap_or("none");
+    let review_dossier = live_state
+        .and_then(|s| s.review_dossier_path.as_deref())
+        .unwrap_or("-");
     let top_evo = proposals
         .first()
         .map(|p| format!("[{}] {} ({})", p.priority, p.friction_code, p.occurrences))
@@ -743,7 +785,7 @@ pub fn build_a2ui_surface_messages(
                     {
                         "id": "actionsRow",
                         "component": "Row",
-                        "children": ["pauseBtn", "resumeBtn", "acceptBtn", "previewLink"]
+                        "children": ["pauseBtn", "resumeBtn", "approveGateBtn", "rejectGateBtn", "acceptBtn", "previewLink"]
                     },
                     {
                         "id": "pauseBtn",
@@ -762,6 +804,18 @@ pub fn build_a2ui_surface_messages(
                         "component": "Button",
                         "label": "Accept Current",
                         "action": { "type": "control", "controlAction": "accept_current" }
+                    },
+                    {
+                        "id": "approveGateBtn",
+                        "component": "Button",
+                        "label": "Approve Gate",
+                        "action": { "type": "control", "controlAction": "approve_gate" }
+                    },
+                    {
+                        "id": "rejectGateBtn",
+                        "component": "Button",
+                        "label": "Reject Gate",
+                        "action": { "type": "control", "controlAction": "reject_gate" }
                     },
                     {
                         "id": "previewLink",
@@ -788,7 +842,9 @@ pub fn build_a2ui_surface_messages(
                         "goal": goal,
                         "verdict": verdict,
                         "score": score_text,
-                        "summaryLine": format!("task={task_id} · stage={stage} · verdict={verdict} · score={score_text}")
+                        "pendingGate": pending_gate,
+                        "reviewDossierPath": review_dossier,
+                        "summaryLine": format!("task={task_id} · stage={stage} · gate={pending_gate} · verdict={verdict} · score={score_text}")
                     },
                     "quotas": {
                         "minHeadroomPct": min_headroom,
@@ -1247,6 +1303,17 @@ fn render_mission_control_html(preview_port: u16, control_token: &str) -> String
   .btn-apple {{ background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }}
   .btn-warn {{ background: color-mix(in srgb, var(--amber) 18%, var(--surface)); border-color: color-mix(in srgb, var(--amber) 40%, transparent); color: var(--text); }}
   .btn-good {{ background: color-mix(in srgb, var(--green) 18%, var(--surface)); border-color: color-mix(in srgb, var(--green) 40%, transparent); color: var(--text); }}
+  .btn-danger {{ background: color-mix(in srgb, var(--red) 16%, var(--surface)); border-color: color-mix(in srgb, var(--red) 42%, transparent); color: var(--text); }}
+  .gate-banner {{
+    display: none;
+    margin-bottom: 12px;
+    background: color-mix(in srgb, var(--amber) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent);
+    border-radius: 14px;
+    padding: 12px 14px;
+  }}
+  .gate-banner-top {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }}
+  .gate-banner-actions {{ display: flex; gap: 7px; align-items: center; flex-wrap: wrap; margin-top: 9px; }}
 
   /* File chips & A2UI surface styles */
   .files-list {{ display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; }}
@@ -1309,6 +1376,20 @@ fn render_mission_control_html(preview_port: u16, control_token: &str) -> String
   </header>
 
   <main class="main-wrap">
+    <section class="gate-banner" id="gateBannerCard" role="region" aria-live="polite">
+      <div class="gate-banner-top">
+        <div>
+          <div class="row-title" id="gateBannerTitle" data-i18n="gateTitle">Approval Gate Pending</div>
+          <div class="row-sub mono" id="gateBannerMeta"></div>
+        </div>
+        <span class="chip-pill p-warn" id="gateBannerBadge">pending</span>
+      </div>
+      <div class="gate-banner-actions">
+        <a class="file-chip" id="gateDossierLink" href="#" target="_blank" rel="noopener" style="display:none"></a>
+        <button type="button" class="btn-good" data-i18n="gateApprove" onclick="sendGateCmd('approve_gate')">Approve Gate</button>
+        <button type="button" class="btn-danger" data-i18n="gateReject" onclick="sendGateCmd('reject_gate')">Reject</button>
+      </div>
+    </section>
     <div class="panels-stack">
       <section role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" tabindex="0">
         <div class="panel-inner">
@@ -1346,6 +1427,7 @@ fn render_mission_control_html(preview_port: u16, control_token: &str) -> String
               <button type="button" class="btn-apple" data-i18n="btnInject" onclick="sendCmd('inject_note')">Inject Note</button>
               <button type="button" class="btn-warn" data-i18n="btnPause" onclick="sendCmd('pause')">Pause</button>
               <button type="button" data-i18n="btnResume" onclick="sendCmd('resume')">Resume</button>
+              <button type="button" class="btn-danger" data-i18n="btnCancel" onclick="sendCmd('cancel')">Cancel</button>
               <button type="button" class="btn-good" data-i18n="btnAccept" onclick="sendCmd('accept_current')">Accept</button>
             </div>
           </div>
@@ -1428,7 +1510,12 @@ const I18N = {{
     btnInject: "Inject Note",
     btnPause: "Pause",
     btnResume: "Resume",
+    btnCancel: "Cancel",
     btnAccept: "Accept",
+    gateTitle: "Human Approval Gate Pending",
+    gateApprove: "Approve Gate",
+    gateReject: "Reject",
+    gateDossier: "Review Dossier",
     subtasksTitle: "Subtask Swimlanes",
     digestTitle: "Round Digest & Isolated Previews",
     eventsTitle: "Recent Live Events",
@@ -1471,7 +1558,12 @@ const I18N = {{
     btnInject: "注入指令",
     btnPause: "暂停",
     btnResume: "继续",
+    btnCancel: "中止",
     btnAccept: "签收当前",
+    gateTitle: "人工放行闸门待确认",
+    gateApprove: "批准放行 (Approve Gate)",
+    gateReject: "打回修订 (Reject)",
+    gateDossier: "查看审阅包",
     subtasksTitle: "子任务并发泳道",
     digestTitle: "本轮产物摘要与隔离预览",
     eventsTitle: "实时事件流",
@@ -1841,8 +1933,29 @@ async function refresh() {{
         }}).join("")
       : `<div class="inset-row"><div class="muted">${{esc(tr("noQuotas"))}}</div></div>`;
 
-    /* 2. Sessions tab */
+    /* 2. Sessions & Approval Gate banner */
     const st = d.live_state;
+    const gates = d.pending_gates || [];
+    const activeGate = (gates.length ? gates[0].gate_name : null) || (st && st.pending_gate) || null;
+    window.__pendingGateName = activeGate || "intent";
+    const gateBanner = document.getElementById("gateBannerCard");
+    if (activeGate) {{
+      gateBanner.style.display = "block";
+      document.getElementById("gateBannerBadge").textContent = activeGate;
+      const dossier = (st && st.review_dossier_path) || "";
+      document.getElementById("gateBannerMeta").textContent = [st ? st.task_id : currentTask, `gate=${{activeGate}}`, dossier].filter(Boolean).join(" · ");
+      const dLink = document.getElementById("gateDossierLink");
+      if (dossier) {{
+        dLink.style.display = "inline-block";
+        dLink.href = `${{PREVIEW_ORIGIN}}/${{encodeURI(dossier)}}`;
+        dLink.textContent = `${{tr("gateDossier")}}: ${{dossier}}`;
+      }} else {{
+        dLink.style.display = "none";
+      }}
+    }} else {{
+      gateBanner.style.display = "none";
+    }}
+
     const badge = document.getElementById("stageBadge");
     if (st) {{
       currentTask = st.task_id || "active";
@@ -1961,6 +2074,21 @@ async function sendCmd(action) {{
   if (res.ok) {{
     showToast(`${{tr("toastSent")}}${{action}}`);
     if (action === "inject_note") document.getElementById("note").value = "";
+    refresh();
+  }} else {{
+    showToast(`${{tr("toastRejected")}}${{action}}`);
+  }}
+}}
+
+async function sendGateCmd(action) {{
+  const gateName = window.__pendingGateName || "intent";
+  const res = await fetch("/api/control", {{
+    method: "POST",
+    headers: {{ "Content-Type": "application/json", "X-Kernel-Control-Token": TOKEN }},
+    body: JSON.stringify({{ task_id: currentTask, action, note: gateName }})
+  }});
+  if (res.ok) {{
+    showToast(`${{tr("toastSent")}}${{action}} (${{gateName}})`);
     refresh();
   }} else {{
     showToast(`${{tr("toastRejected")}}${{action}}`);
@@ -2144,6 +2272,25 @@ async fn handle_control_connection(
         let live_state = read_live_state(&target_repo).ok().flatten();
         let recent_events = read_recent_live_events(&target_repo, 20);
         let snapshots = load_snapshots_for_repo(&target_repo, &current_repo, &store_lock).await;
+        let pending_gates = if let Some(ref st) = live_state {
+            if target_repo == current_repo {
+                let guard = store_lock.read().await;
+                if let Some(ref s) = *guard {
+                    s.list_task_gates(&st.task_id)
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|g| g.status == GateStatus::Pending)
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
         let tel_dir = target_repo.join(".agent-kernel").join("telemetry");
         let evolution_proposals = propose_evolutions(&tel_dir).unwrap_or_default();
         let mut projects = list_registered_projects();
@@ -2157,6 +2304,7 @@ async fn handle_control_connection(
             live_state,
             recent_events,
             snapshots,
+            pending_gates,
             evolution_proposals,
             preview_origin: format!("http://127.0.0.1:{preview_port}"),
             control_origin: format!("http://127.0.0.1:{control_port}"),
@@ -2252,7 +2400,13 @@ async fn handle_control_connection(
         };
         if !matches!(
             parsed.action.as_str(),
-            "pause" | "resume" | "inject_note" | "accept_current"
+            "pause"
+                | "resume"
+                | "cancel"
+                | "inject_note"
+                | "accept_current"
+                | "approve_gate"
+                | "reject_gate"
         ) {
             write_http_response(
                 &mut stream,
@@ -2266,10 +2420,44 @@ async fn handle_control_connection(
         }
         let store_guard = store_lock.read().await;
         let rec: Option<ControlCommandRecord> = match *store_guard {
-            Some(ref s) => s
-                .enqueue_control_command(&parsed.task_id, &parsed.action, parsed.note.as_deref())
-                .await
-                .ok(),
+            Some(ref s) => {
+                if parsed.action == "approve_gate" {
+                    let gate_name = parsed
+                        .note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("intent");
+                    let _ = s
+                        .set_task_gate(
+                            &parsed.task_id,
+                            gate_name,
+                            GateStatus::Approved,
+                            1,
+                            Some("approved in Mission Control"),
+                        )
+                        .await;
+                } else if parsed.action == "reject_gate" {
+                    let gate_name = parsed
+                        .note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or("intent");
+                    let _ = s
+                        .set_task_gate(
+                            &parsed.task_id,
+                            gate_name,
+                            GateStatus::Rejected,
+                            1,
+                            Some("rejected in Mission Control"),
+                        )
+                        .await;
+                }
+                s.enqueue_control_command(&parsed.task_id, &parsed.action, parsed.note.as_deref())
+                    .await
+                    .ok()
+            }
             None => None,
         };
         let body = serde_json::to_vec(&serde_json::json!({
