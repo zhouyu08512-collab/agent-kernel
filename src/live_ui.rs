@@ -1437,6 +1437,29 @@ async fn handle_control_connection(mut stream: TcpStream, ctx: ControlServerCtx)
         return;
     }
 
+    if req.method == "GET" && req.path == "/api/studio/models" {
+        let current_repo = active_repo.read().await.clone();
+        let target_repo = query_param(req.query.as_deref(), "repo")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| current_repo.clone());
+        let snapshots = load_snapshots_for_repo(&target_repo, &current_repo, &store_lock).await;
+        let models = crate::quota_sync::discover_local_model_catalog(&snapshots).await;
+        let body = serde_json::to_vec(&serde_json::json!({
+            "models": models,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
     if req.method == "POST" && req.path == "/api/studio/bots" {
         if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
             write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
@@ -3115,6 +3138,15 @@ pub async fn start_dual_port_servers(
     let tok_ctrl = control_token.clone();
     let run_states: StudioRunMap = Arc::new(RwLock::new(HashMap::new()));
     let steer_broker = SteerBroker::new();
+
+    // Pre-warm local model catalog asynchronously so /api/studio/models responds immediately
+    let warm_repo = Arc::clone(&active_repo);
+    let warm_store = Arc::clone(&store_lock);
+    tokio::spawn(async move {
+        let r = warm_repo.read().await.clone();
+        let snaps = load_snapshots_for_repo(&r, &r, &warm_store).await;
+        let _ = crate::quota_sync::discover_local_model_catalog(&snaps).await;
+    });
 
     tokio::spawn(async move {
         loop {

@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
-  Cpu,
   FileText,
   Gauge,
   MessageSquarePlus,
@@ -17,6 +16,8 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  DiscoveredModelGroup,
+  ModelEffortVariant,
   QuotaSnapshot,
   RoleBot,
   StudioContextSummary,
@@ -24,6 +25,7 @@ import type {
 } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
+import { BotAvatar } from "./BotAvatar";
 import type { NavTarget, SharedContextPillar } from "./Sidebar";
 
 interface ComposerToolbarProps {
@@ -31,23 +33,57 @@ interface ComposerToolbarProps {
   activeBot: RoleBot | null;
   bots: RoleBot[];
   snapshots: QuotaSnapshot[];
+  models: DiscoveredModelGroup[];
   contextSummary: StudioContextSummary | null;
   wsFiles: WorkspaceFilesPayload | null;
   onOpenFilePicker: () => void;
   onInsertText: (snippet: string) => void;
   onOpenSideNote: () => void;
   onSelectNav: (nav: NavTarget) => void;
-  onSelectRoute: (slotId: string | null, effort: string | null) => void;
+  onSelectRoute: (
+    slotId: string | null,
+    model: string | null,
+    effort: string | null,
+  ) => void;
   onOpenSettings: () => void;
   onRefreshMetadata: () => void;
 }
 
-const EFFORT_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-  { value: "xhigh", label: "XHigh" },
-];
+function FamilyIcon({ family }: { family: string }) {
+  if (family === "claude") {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0 text-[#d97757]">
+        <g stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+          <line x1="8" y1="1.8" x2="8" y2="14.2" />
+          <line x1="1.8" y1="8" x2="14.2" y2="8" />
+          <line x1="3.6" y1="3.6" x2="12.4" y2="12.4" />
+          <line x1="12.4" y1="3.6" x2="3.6" y2="12.4" />
+        </g>
+      </svg>
+    );
+  }
+  if (family === "openai") {
+    return (
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0 text-ink">
+        <circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="3.2 1.8" />
+        <circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    );
+  }
+  return <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#3b82f6]" />;
+}
+
+function pickDefaultVariant(group: DiscoveredModelGroup): ModelEffortVariant {
+  return (
+    group.efforts.find((v) => v.effort === "high") ??
+    group.efforts.find((v) => v.effort === "medium") ??
+    group.efforts[0] ?? {
+      effort: "default",
+      label: "Default",
+      cli_model: group.model_id,
+    }
+  );
+}
 
 function formatResetCountdown(iso: string | null | undefined, lang: Lang): string | null {
   if (!iso) return null;
@@ -62,14 +98,10 @@ function formatResetCountdown(iso: string | null | undefined, lang: Lang): strin
   const hours = Math.floor((totalMins % (60 * 24)) / 60);
   const mins = totalMins % 60;
   if (days > 0) {
-    return lang === "zh"
-      ? `${days}天 ${hours}小时后重置`
-      : `Resets in ${days}d ${hours}h`;
+    return lang === "zh" ? `${days}天 ${hours}小时后重置` : `Resets in ${days}d ${hours}h`;
   }
   if (hours > 0) {
-    return lang === "zh"
-      ? `${hours}小时 ${mins}分钟后重置`
-      : `Resets in ${hours}h ${mins}m`;
+    return lang === "zh" ? `${hours}小时 ${mins}分钟后重置` : `Resets in ${hours}h ${mins}m`;
   }
   return lang === "zh" ? `${Math.max(1, mins)}分钟后重置` : `Resets in ${Math.max(1, mins)}m`;
 }
@@ -111,14 +143,7 @@ function CircularQuotaRing({ pct }: { pct: number }) {
       aria-hidden="true"
       className="shrink-0 -rotate-90"
     >
-      <circle
-        cx="9"
-        cy="9"
-        r={r}
-        fill="none"
-        stroke="var(--ak-hairline)"
-        strokeWidth="2.2"
-      />
+      <circle cx="9" cy="9" r={r} fill="none" stroke="var(--ak-hairline)" strokeWidth="2.2" />
       {clamped > 0 && (
         <circle
           cx="9"
@@ -178,6 +203,7 @@ export function ComposerToolbar({
   activeBot,
   bots,
   snapshots,
+  models,
   contextSummary,
   wsFiles,
   onOpenFilePicker,
@@ -200,7 +226,7 @@ export function ComposerToolbar({
     null,
   );
   const [modelSub, setModelSub] = useState<
-    { kind: "effort"; slotId: string } | { kind: "usage" } | null
+    { kind: "effort"; key: string; group: DiscoveredModelGroup } | { kind: "usage" } | null
   >(null);
 
   usePopoverFallbackPosition(addTriggerRef, addPopoverRef, () => setAddSub(null));
@@ -218,39 +244,57 @@ export function ComposerToolbar({
     modelPopoverRef.current?.hidePopover?.();
   };
 
-  // Derive active slot + effort display
-  const teamSlots = bots.map((b) => b.preferred_slot).filter(Boolean);
-  const uniformSlot =
-    !activeBot &&
-    teamSlots.length === bots.length &&
-    new Set(teamSlots).size === 1
-      ? teamSlots[0] ?? null
-      : null;
+  // Resolve current slot + concrete model + effort
+  const uniformValue = <K extends "preferred_slot" | "model" | "reasoning_effort">(
+    key: K,
+  ): string | null => {
+    if (activeBot) return activeBot[key];
+    if (bots.length === 0) return null;
+    const vals = bots.map((b) => b[key] ?? "");
+    return new Set(vals).size === 1 && vals[0] !== "" ? vals[0] : null;
+  };
 
-  const selectedSlot = activeBot ? activeBot.preferred_slot : uniformSlot;
-  const selectedEffort = activeBot
-    ? activeBot.reasoning_effort
-    : uniformSlot
-      ? bots[0]?.reasoning_effort ?? null
-      : null;
+  const selectedSlot = uniformValue("preferred_slot");
+  const selectedModel = uniformValue("model");
+  const selectedEffort = uniformValue("reasoning_effort");
+
+  const isGroupSelected = (g: DiscoveredModelGroup): boolean => {
+    if (!selectedModel) return false;
+    if (selectedSlot && g.slot_id !== selectedSlot) return false;
+    return (
+      g.model_id === selectedModel ||
+      g.efforts.some((e) => e.cli_model === selectedModel)
+    );
+  };
+
+  const matchedGroup = selectedModel ? models.find(isGroupSelected) ?? null : null;
 
   const triggerLabel = (() => {
-    const effortSuffix = selectedEffort
-      ? ` · ${
-          EFFORT_OPTIONS.find((e) => e.value === selectedEffort.toLowerCase())?.label ??
-          selectedEffort
-        }`
-      : "";
+    if (matchedGroup) {
+      const matchedVar = matchedGroup.efforts.find(
+        (v) =>
+          v.cli_model === selectedModel &&
+          (!selectedEffort || v.effort === selectedEffort),
+      );
+      const effLbl =
+        matchedVar && matchedVar.effort !== "default"
+          ? matchedVar.label
+          : selectedEffort
+            ? selectedEffort.charAt(0).toUpperCase() + selectedEffort.slice(1)
+            : null;
+      return effLbl ? `${matchedGroup.display_name} · ${effLbl}` : matchedGroup.display_name;
+    }
+    if (selectedModel) {
+      return selectedEffort ? `${selectedModel} · ${selectedEffort}` : selectedModel;
+    }
     if (selectedSlot) {
-      return `${selectedSlot}${effortSuffix}`;
+      return selectedEffort ? `${selectedSlot} · ${selectedEffort}` : selectedSlot;
     }
     return activeBot ? `${activeBot.name} · Auto` : "Orchestrator · Auto";
   })();
 
   const minHeadroom =
-    snapshots.length > 0
-      ? Math.min(...snapshots.map((s) => s.headroom_pct))
-      : 100;
+    snapshots.length > 0 ? Math.min(...snapshots.map((s) => s.headroom_pct)) : 100;
 
   const docQuickList = [
     ...(wsFiles?.doc_files ?? []),
@@ -270,6 +314,12 @@ export function ComposerToolbar({
     { id: "memories", label: t(lang, "memories"), count: contextSummary?.memories_count },
   ];
 
+  // Group discovered models by slot snapshot so section order stays aligned with quotas
+  const slotSections = snapshots.map((snap) => ({
+    snap,
+    items: models.filter((m) => m.slot_id === snap.slot.slot_id),
+  }));
+
   return (
     <div className="flex min-w-0 select-none items-center gap-1.5">
       {/* 1. (+) Add Context Trigger & Viewport-Aware Popover */}
@@ -284,13 +334,11 @@ export function ComposerToolbar({
         <Plus className="h-3.5 w-3.5" />
       </button>
 
-      <div
-        ref={addPopoverRef}
-        id={addId}
-        popover="auto"
-        className="ak-composer-popover"
-      >
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-end">
+      <div ref={addPopoverRef} id={addId} popover="auto" className="ak-composer-popover">
+        <div
+          onMouseLeave={() => setAddSub(null)}
+          className="flex flex-col-reverse gap-2 sm:flex-row sm:items-end"
+        >
           {/* Primary Add Context Card */}
           <div className="w-[228px] rounded-2xl border border-hairline bg-composer p-1.5 shadow-[0_14px_38px_-12px_rgb(0_0_0/0.22)]">
             <div className="px-2.5 py-1 text-[11px] font-medium text-ink-tertiary">
@@ -299,6 +347,7 @@ export function ComposerToolbar({
 
             <button
               type="button"
+              onMouseEnter={() => setAddSub(null)}
               onClick={() => {
                 hideAdd();
                 onOpenFilePicker();
@@ -312,7 +361,7 @@ export function ComposerToolbar({
             <button
               type="button"
               onMouseEnter={() => setAddSub("docs")}
-              onClick={() => setAddSub((s) => (s === "docs" ? null : "docs"))}
+              onClick={() => setAddSub("docs")}
               className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover ${
                 addSub === "docs" ? "bg-raised" : ""
               }`}
@@ -325,7 +374,7 @@ export function ComposerToolbar({
             <button
               type="button"
               onMouseEnter={() => setAddSub("mentions")}
-              onClick={() => setAddSub((s) => (s === "mentions" ? null : "mentions"))}
+              onClick={() => setAddSub("mentions")}
               className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover ${
                 addSub === "mentions" ? "bg-raised" : ""
               }`}
@@ -338,7 +387,7 @@ export function ComposerToolbar({
             <button
               type="button"
               onMouseEnter={() => setAddSub("skills")}
-              onClick={() => setAddSub((s) => (s === "skills" ? null : "skills"))}
+              onClick={() => setAddSub("skills")}
               className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover ${
                 addSub === "skills" ? "bg-raised" : ""
               }`}
@@ -357,6 +406,7 @@ export function ComposerToolbar({
 
             <button
               type="button"
+              onMouseEnter={() => setAddSub(null)}
               onClick={() => {
                 hideAdd();
                 onOpenSideNote();
@@ -371,7 +421,7 @@ export function ComposerToolbar({
             <button
               type="button"
               onMouseEnter={() => setAddSub("context")}
-              onClick={() => setAddSub((s) => (s === "context" ? null : "context"))}
+              onClick={() => setAddSub("context")}
               className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover ${
                 addSub === "context" ? "bg-raised" : ""
               }`}
@@ -432,7 +482,7 @@ export function ComposerToolbar({
                       }}
                       className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left hover:bg-raised-hover"
                     >
-                      <span className="text-[14px]">{b.avatar}</span>
+                      <BotAvatar botId={b.id} avatar={b.avatar} size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[12.5px] font-medium text-ink">
                           {b.name}
@@ -531,14 +581,14 @@ export function ComposerToolbar({
         </div>
       </div>
 
-      {/* 2. Model / Slot & Live Usage Trigger & Viewport-Aware Popover */}
+      {/* 2. Concrete Model Picker & Live Usage Trigger & Popover */}
       <button
         ref={modelTriggerRef}
         type="button"
         popoverTarget={modelId}
         className="inline-flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium text-ink-secondary transition-colors hover:bg-ink/[0.06] hover:text-ink"
       >
-        <Sparkles className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
+        <FamilyIcon family={matchedGroup?.family ?? "gemini"} />
         <span className="truncate">{triggerLabel}</span>
         {minHeadroom < 15 && (
           <span
@@ -549,23 +599,23 @@ export function ComposerToolbar({
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" />
       </button>
 
-      <div
-        ref={modelPopoverRef}
-        id={modelId}
-        popover="auto"
-        className="ak-composer-popover"
-      >
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-end">
-          {/* Primary Model & Usage Card */}
-          <div className="w-[276px] rounded-2xl border border-hairline bg-composer p-1.5 shadow-[0_14px_38px_-12px_rgb(0_0_0/0.22)]">
+      <div ref={modelPopoverRef} id={modelId} popover="auto" className="ak-composer-popover">
+        <div
+          onMouseLeave={() => setModelSub(null)}
+          className="flex flex-col-reverse gap-2 sm:flex-row sm:items-end"
+        >
+          {/* Main Concrete Models Card */}
+          <div className="max-h-[420px] w-[292px] overflow-y-auto rounded-2xl border border-hairline bg-composer p-1.5 shadow-[0_14px_38px_-12px_rgb(0_0_0/0.22)]">
             <div className="px-2.5 py-1 text-[11px] font-medium text-ink-tertiary">
-              {t(lang, "modelAndSlot")}
+              Model
             </div>
 
+            {/* Auto Router clears any hovered sub-card immediately */}
             <button
               type="button"
+              onMouseEnter={() => setModelSub(null)}
               onClick={() => {
-                onSelectRoute(null, null);
+                onSelectRoute(null, null, null);
                 hideModel();
               }}
               className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover"
@@ -574,54 +624,99 @@ export function ComposerToolbar({
                 <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                 <span className="truncate font-medium">{t(lang, "autoRouter")}</span>
               </span>
-              {!selectedSlot && <Check className="h-3.5 w-3.5 shrink-0 text-ink" />}
+              {!selectedSlot && !selectedModel && (
+                <Check className="h-3.5 w-3.5 shrink-0 text-ink" />
+              )}
             </button>
 
-            {snapshots.map((snap) => {
+            {slotSections.map(({ snap, items }) => {
               const sid = snap.slot.slot_id;
-              const isSelected = selectedSlot === sid;
-              const isHovered =
-                modelSub?.kind === "effort" && modelSub.slotId === sid;
-              const subtitle = formatSlotSubtitle(snap);
-              const primaryPct =
-                snap.live_quota?.primary_remaining_pct ?? snap.headroom_pct;
-
+              const pct5h = snap.live_quota?.primary_remaining_pct ?? snap.headroom_pct;
               return (
-                <button
-                  key={sid}
-                  type="button"
-                  onMouseEnter={() => setModelSub({ kind: "effort", slotId: sid })}
-                  onClick={() =>
-                    setModelSub((prev) =>
-                      prev?.kind === "effort" && prev.slotId === sid
-                        ? null
-                        : { kind: "effort", slotId: sid },
-                    )
-                  }
-                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-raised-hover ${
-                    isHovered ? "bg-raised" : ""
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {snap.slot.vendor === "antigravity" ? (
-                      <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                    ) : (
-                      <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-ink">
-                        {sid}
-                      </div>
-                      <div className="truncate text-[11px] text-ink-tertiary">
-                        {subtitle} · {primaryPct}%
-                      </div>
-                    </div>
+                <div key={sid} className="mt-1.5">
+                  <div className="flex items-center justify-between px-2.5 py-1 text-[10.5px] font-medium text-ink-tertiary">
+                    <span>{sid}</span>
+                    <span className="font-mono tabular-nums">{pct5h}%</span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {isSelected && <Check className="h-3.5 w-3.5 text-ink" />}
-                    <ChevronRight className="h-3.5 w-3.5 text-ink-tertiary" />
-                  </div>
-                </button>
+
+                  {items.length === 0 ? (
+                    <button
+                      type="button"
+                      onMouseEnter={() => setModelSub(null)}
+                      onClick={() => {
+                        onSelectRoute(sid, null, null);
+                        hideModel();
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] text-ink hover:bg-raised-hover"
+                    >
+                      <span className="truncate">{sid} (Default)</span>
+                      {selectedSlot === sid && !selectedModel && (
+                        <Check className="h-3.5 w-3.5 text-ink" />
+                      )}
+                    </button>
+                  ) : (
+                    items.map((g) => {
+                      const key = `${g.slot_id}:${g.model_id}`;
+                      const selected = isGroupSelected(g);
+                      const hasEfforts = g.efforts.length > 1;
+                      const hovered =
+                        modelSub?.kind === "effort" && modelSub.key === key;
+                      const activeEffLabel = selected
+                        ? g.efforts.find(
+                            (v) =>
+                              v.cli_model === selectedModel &&
+                              (!selectedEffort || v.effort === selectedEffort),
+                          )?.label ??
+                          (selectedEffort
+                            ? selectedEffort.charAt(0).toUpperCase() +
+                              selectedEffort.slice(1)
+                            : null)
+                        : null;
+
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onMouseEnter={() =>
+                            hasEfforts
+                              ? setModelSub({ kind: "effort", key, group: g })
+                              : setModelSub(null)
+                          }
+                          onClick={() => {
+                            const v = pickDefaultVariant(g);
+                            onSelectRoute(
+                              g.slot_id,
+                              v.cli_model,
+                              v.effort === "default" ? null : v.effort,
+                            );
+                            hideModel();
+                          }}
+                          className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-raised-hover ${
+                            hovered ? "bg-raised" : ""
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <FamilyIcon family={g.family} />
+                            <span className="truncate text-[13px] font-medium text-ink">
+                              {g.display_name}
+                            </span>
+                            {activeEffLabel && activeEffLabel !== "Default" && (
+                              <span className="shrink-0 text-[11.5px] text-ink-tertiary">
+                                {activeEffLabel}
+                              </span>
+                            )}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-1">
+                            {selected && <Check className="h-3.5 w-3.5 text-ink" />}
+                            {hasEfforts && (
+                              <ChevronRight className="h-3.5 w-3.5 text-ink-tertiary" />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               );
             })}
 
@@ -630,11 +725,7 @@ export function ComposerToolbar({
             <button
               type="button"
               onMouseEnter={() => setModelSub({ kind: "usage" })}
-              onClick={() =>
-                setModelSub((prev) =>
-                  prev?.kind === "usage" ? null : { kind: "usage" },
-                )
-              }
+              onClick={() => setModelSub({ kind: "usage" })}
               className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover ${
                 modelSub?.kind === "usage" ? "bg-raised" : ""
               }`}
@@ -647,22 +738,27 @@ export function ComposerToolbar({
             </button>
           </div>
 
-          {/* Side Flyout: Thinking Effort OR Live Usage Rings */}
+          {/* Side Flyout: Model Thinking Effort */}
           {modelSub?.kind === "effort" && (
             <div className="w-[184px] rounded-2xl border border-hairline bg-composer p-1.5 shadow-[0_14px_38px_-12px_rgb(0_0_0/0.22)]">
               <div className="px-2.5 py-1 text-[11px] font-medium text-ink-tertiary">
                 {t(lang, "thinkingEffort")}
               </div>
-              {EFFORT_OPTIONS.map((opt) => {
+              {modelSub.group.efforts.map((opt) => {
                 const active =
-                  selectedSlot === modelSub.slotId &&
-                  (selectedEffort ?? "high").toLowerCase() === opt.value;
+                  isGroupSelected(modelSub.group) &&
+                  opt.cli_model === selectedModel &&
+                  (!selectedEffort || opt.effort === selectedEffort);
                 return (
                   <button
-                    key={opt.value}
+                    key={`${opt.cli_model}:${opt.effort}`}
                     type="button"
                     onClick={() => {
-                      onSelectRoute(modelSub.slotId, opt.value);
+                      onSelectRoute(
+                        modelSub.group.slot_id,
+                        opt.cli_model,
+                        opt.effort === "default" ? null : opt.effort,
+                      );
                       hideModel();
                     }}
                     className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised-hover"
@@ -675,6 +771,7 @@ export function ComposerToolbar({
             </div>
           )}
 
+          {/* Side Flyout: Live Usage Rings */}
           {modelSub?.kind === "usage" && (
             <div className="w-[296px] rounded-2xl border border-hairline bg-composer p-3.5 shadow-[0_14px_38px_-12px_rgb(0_0_0/0.22)]">
               <div className="mb-3 flex items-center justify-between">
@@ -714,7 +811,7 @@ export function ComposerToolbar({
                       <div key={snap.slot.slot_id} className="space-y-2">
                         <div className="text-[13px] font-semibold text-ink">
                           {snap.slot.slot_id}
-                          <span className="ml-1.5 font-normal text-[11.5px] text-ink-tertiary">
+                          <span className="ml-1.5 text-[11.5px] font-normal text-ink-tertiary">
                             {formatSlotSubtitle(snap)}
                           </span>
                         </div>
@@ -725,9 +822,7 @@ export function ComposerToolbar({
                               {t(lang, "weeklyLimit")}
                             </div>
                             {rWeek && (
-                              <div className="text-[11px] text-ink-tertiary">
-                                {rWeek}
-                              </div>
+                              <div className="text-[11px] text-ink-tertiary">{rWeek}</div>
                             )}
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
@@ -748,9 +843,7 @@ export function ComposerToolbar({
                               {t(lang, "fiveHourLimit")}
                             </div>
                             {r5h && (
-                              <div className="text-[11px] text-ink-tertiary">
-                                {r5h}
-                              </div>
+                              <div className="text-[11px] text-ink-tertiary">{r5h}</div>
                             )}
                           </div>
                           <div className="flex shrink-0 items-center gap-2">

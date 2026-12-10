@@ -4,6 +4,7 @@ import type { RoleBot } from "../lib/api";
 import { studioApi } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
+import { BotAvatar, TeamRoomAvatar } from "./BotAvatar";
 import type { NavTarget } from "./Sidebar";
 
 /** Native modal <dialog> compliant with modern-web-guidance `dialog` + light-dismiss backdrop click. */
@@ -346,10 +347,15 @@ export function CommandPaletteDialog({
   onOpenSettings: () => void;
 }) {
   const [q, setQ] = useState("");
-  const actions = [
-    { label: "# Team Room", run: () => onSelectNav({ kind: "chat", threadId: "team" }) },
+  const actions: Array<{ label: string; icon?: React.ReactNode; run: () => void }> = [
+    {
+      label: "# Team Room",
+      icon: <TeamRoomAvatar size="xs" />,
+      run: () => onSelectNav({ kind: "chat", threadId: "team" }),
+    },
     ...bots.map((b) => ({
-      label: `${b.avatar} ${b.name} (@${b.id})`,
+      label: `${b.name} (@${b.id})`,
+      icon: <BotAvatar botId={b.id} avatar={b.avatar} size="xs" />,
       run: () => onSelectNav({ kind: "chat", threadId: `bot-${b.id}`, botId: b.id }),
     })),
     { label: "Plans", run: () => onSelectNav({ kind: "context", pillar: "plans" }) },
@@ -381,9 +387,10 @@ export function CommandPaletteDialog({
                 setQ("");
                 onClose();
               }}
-              className="flex w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-raised"
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-raised"
             >
-              {a.label}
+              {a.icon}
+              <span>{a.label}</span>
             </button>
           ))}
         </div>

@@ -5,7 +5,6 @@ import {
   Command,
   Compass,
   FolderOpen,
-  Hash,
   Layers,
   Plus,
   Settings,
@@ -16,6 +15,7 @@ import {
 import type { RoleBot, StudioContextSummary, StudioRunState } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
+import { BotAvatar, TeamRoomAvatar } from "./BotAvatar";
 
 export type SharedContextPillar =
   | "plans"
@@ -155,9 +155,7 @@ export function Sidebar({
                 : "text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
             }`}
           >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-control text-ink">
-              <Hash className="h-3.5 w-3.5" />
-            </span>
+            <TeamRoomAvatar size="md" />
             <span className="min-w-0 flex-1 truncate">{t(lang, "teamRoom")}</span>
             {runState.running && runState.thread_id === "team" && (
               <span
@@ -205,9 +203,7 @@ export function Sidebar({
                     }
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                   >
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-control text-[15px]">
-                      {bot.avatar}
-                    </span>
+                    <BotAvatar botId={bot.id} avatar={bot.avatar} size="md" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium text-ink">
                         {bot.name}

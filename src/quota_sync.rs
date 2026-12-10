@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
+use tokio::sync::RwLock;
 
-use crate::quota::{ProviderSlot, QuotaLedger};
+use crate::quota::{ProviderSlot, QuotaLedger, SlotSnapshot};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LiveQuotaTruth {
@@ -375,4 +377,354 @@ pub async fn sync_live_quotas_for_slots(
         }
     }
     synced
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelEffortVariant {
+    pub effort: String,
+    pub label: String,
+    pub cli_model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscoveredModelGroup {
+    pub slot_id: String,
+    pub vendor: String,
+    pub family: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub efforts: Vec<ModelEffortVariant>,
+}
+
+type ModelCacheEntry = (Instant, Vec<String>, Vec<DiscoveredModelGroup>);
+static MODEL_CATALOG_CACHE: OnceLock<RwLock<Option<ModelCacheEntry>>> = OnceLock::new();
+
+fn effort_rank(effort: &str) -> usize {
+    match effort {
+        "low" => 0,
+        "medium" => 1,
+        "high" => 2,
+        "xhigh" => 3,
+        "max" => 4,
+        "ultra" => 5,
+        _ => 6,
+    }
+}
+
+fn capitalize_effort_label(effort: &str) -> String {
+    match effort.to_ascii_lowercase().as_str() {
+        "low" => "Low".into(),
+        "medium" => "Medium".into(),
+        "high" => "High".into(),
+        "xhigh" => "XHigh".into(),
+        "max" => "Max".into(),
+        "ultra" => "Ultra".into(),
+        "default" => "Default".into(),
+        other => other.to_string(),
+    }
+}
+
+fn strip_effort_from_display(display: &str) -> (String, Option<(String, String)>) {
+    let trimmed = display.trim();
+    for (suffix, eff, lbl) in [
+        ("(Low)", "low", "Low"),
+        ("(Medium)", "medium", "Medium"),
+        ("(High)", "high", "High"),
+        ("(XHigh)", "xhigh", "XHigh"),
+        ("(Max)", "max", "Max"),
+        ("(Ultra)", "ultra", "Ultra"),
+    ] {
+        if let Some(base) = trimmed.strip_suffix(suffix) {
+            return (
+                base.trim().to_string(),
+                Some((eff.to_string(), lbl.to_string())),
+            );
+        }
+    }
+    (trimmed.to_string(), None)
+}
+
+fn base_slug_without_effort(slug: &str) -> String {
+    for suffix in ["-low", "-medium", "-high", "-xhigh", "-max", "-ultra"] {
+        if let Some(prefix) = slug.strip_suffix(suffix) {
+            return prefix.to_string();
+        }
+    }
+    slug.to_string()
+}
+
+fn classify_agy_family(slug: &str) -> &'static str {
+    if slug.starts_with("claude-") {
+        "claude"
+    } else if slug.contains("orchestrator") {
+        "orchestrator"
+    } else {
+        "gemini"
+    }
+}
+
+pub fn parse_agy_models_output(raw: &str, slot_id: &str) -> Vec<DiscoveredModelGroup> {
+    let mut groups: Vec<DiscoveredModelGroup> = Vec::new();
+    for line in raw.split(['\n', '\r']) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.contains("Fetching available models") {
+            continue;
+        }
+        let Some((raw_slug, raw_disp)) = trimmed
+            .split_once('\t')
+            .or_else(|| trimmed.split_once("  "))
+            .or_else(|| trimmed.split_once(' '))
+        else {
+            continue;
+        };
+        let slug = raw_slug.trim();
+        let disp = raw_disp.trim();
+        if slug.is_empty()
+            || disp.is_empty()
+            || !slug
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            continue;
+        }
+        let (base_display, parsed_eff) = strip_effort_from_display(disp);
+        let family = classify_agy_family(slug).to_string();
+        let (effort, label, group_key) = match parsed_eff {
+            Some((eff, lbl)) => (eff, lbl, base_slug_without_effort(slug)),
+            None => (
+                "default".to_string(),
+                "Default".to_string(),
+                slug.to_string(),
+            ),
+        };
+        let variant = ModelEffortVariant {
+            effort,
+            label,
+            cli_model: slug.to_string(),
+        };
+        if let Some(existing) = groups
+            .iter_mut()
+            .find(|g| g.slot_id == slot_id && g.model_id == group_key)
+        {
+            if !existing
+                .efforts
+                .iter()
+                .any(|v| v.cli_model == variant.cli_model)
+            {
+                existing.efforts.push(variant);
+            }
+        } else {
+            groups.push(DiscoveredModelGroup {
+                slot_id: slot_id.to_string(),
+                vendor: "antigravity".to_string(),
+                family,
+                model_id: group_key,
+                display_name: base_display,
+                efforts: vec![variant],
+            });
+        }
+    }
+    for g in &mut groups {
+        g.efforts.sort_by_key(|v| effort_rank(&v.effort));
+    }
+    groups
+}
+
+fn expand_profile_dir(
+    profile_dir: Option<&str>,
+    env_var: &str,
+    default_rel: &str,
+) -> Option<PathBuf> {
+    if let Some(raw) = profile_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(rest) = raw.strip_prefix("~/") {
+            if let Ok(home) = std::env::var("HOME") {
+                return Some(PathBuf::from(home).join(rest));
+            }
+        }
+        return Some(PathBuf::from(raw));
+    }
+    if let Ok(env_val) = std::env::var(env_var) {
+        if !env_val.trim().is_empty() {
+            return Some(PathBuf::from(env_val));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(default_rel))
+}
+
+fn discover_codex_models_from_dir(slot: &ProviderSlot) -> Vec<DiscoveredModelGroup> {
+    let Some(codex_dir) = expand_profile_dir(slot.profile_dir.as_deref(), "CODEX_HOME", ".codex")
+    else {
+        return Vec::new();
+    };
+
+    let cache_path = codex_dir.join("models_cache.json");
+    if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+                let mut out = Vec::new();
+                for item in arr.iter().take(8) {
+                    let Some(slug) = item.get("slug").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let display = item
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(slug)
+                        .to_string();
+                    let mut efforts: Vec<ModelEffortVariant> = item
+                        .get("supported_reasoning_levels")
+                        .and_then(|v| v.as_array())
+                        .map(|lvls| {
+                            lvls.iter()
+                                .filter_map(|l| l.get("effort").and_then(|v| v.as_str()))
+                                .map(|eff| ModelEffortVariant {
+                                    effort: eff.to_ascii_lowercase(),
+                                    label: capitalize_effort_label(eff),
+                                    cli_model: slug.to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if efforts.is_empty() {
+                        for eff in ["low", "medium", "high", "xhigh"] {
+                            efforts.push(ModelEffortVariant {
+                                effort: eff.to_string(),
+                                label: capitalize_effort_label(eff),
+                                cli_model: slug.to_string(),
+                            });
+                        }
+                    }
+                    efforts.sort_by_key(|v| effort_rank(&v.effort));
+                    out.push(DiscoveredModelGroup {
+                        slot_id: slot.slot_id.clone(),
+                        vendor: slot.vendor.clone(),
+                        family: "openai".to_string(),
+                        model_id: slug.to_string(),
+                        display_name: display,
+                        efforts,
+                    });
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+
+    // Fallback: read top-level `model = "..."` from config.toml
+    let cfg_path = codex_dir.join("config.toml");
+    if let Ok(cfg) = std::fs::read_to_string(cfg_path) {
+        for line in cfg.lines() {
+            let t = line.trim();
+            if t.starts_with("model") && t.contains('=') && !t.contains('[') {
+                if let Some((_, rhs)) = t.split_once('=') {
+                    let model = rhs.trim().trim_matches('"').trim_matches('\'');
+                    if !model.is_empty() {
+                        return vec![DiscoveredModelGroup {
+                            slot_id: slot.slot_id.clone(),
+                            vendor: slot.vendor.clone(),
+                            family: "openai".to_string(),
+                            model_id: model.to_string(),
+                            display_name: model.to_string(),
+                            efforts: ["low", "medium", "high", "xhigh"]
+                                .iter()
+                                .map(|eff| ModelEffortVariant {
+                                    effort: (*eff).to_string(),
+                                    label: capitalize_effort_label(eff),
+                                    cli_model: model.to_string(),
+                                })
+                                .collect(),
+                        }];
+                    }
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+async fn discover_agy_models_for_slot(slot: &ProviderSlot) -> Vec<DiscoveredModelGroup> {
+    let Some(bin) = resolve_agy_bin() else {
+        return Vec::new();
+    };
+    let fut = Command::new(bin)
+        .arg("models")
+        .stdin(std::process::Stdio::null())
+        .output();
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(20), fut).await else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_agy_models_output(&stdout, &slot.slot_id)
+}
+
+/// Discovers concrete available models and thinking/reasoning effort variants from
+/// local `agy models` and Codex `~/.codex/models_cache.json` with a 5-minute TTL cache.
+pub async fn discover_local_model_catalog(slots: &[SlotSnapshot]) -> Vec<DiscoveredModelGroup> {
+    let key: Vec<String> = slots
+        .iter()
+        .map(|s| format!("{}:{}", s.slot.slot_id, s.slot.vendor))
+        .collect();
+    let cache = MODEL_CATALOG_CACHE.get_or_init(|| RwLock::new(None));
+    {
+        let guard = cache.read().await;
+        if let Some((ts, cached_key, cached_models)) = &*guard {
+            let ttl = if cached_models.is_empty() {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_secs(300)
+            };
+            if *cached_key == key && ts.elapsed() < ttl {
+                return cached_models.clone();
+            }
+        }
+    }
+
+    let mut collected = Vec::new();
+    let mut had_empty_agy = false;
+    for snap in slots {
+        let slot = &snap.slot;
+        if slot.vendor == "antigravity"
+            || slot.slot_id.contains("antigravity")
+            || slot.adapter_args.iter().any(|a| a.contains("agy_adapter"))
+        {
+            let found = discover_agy_models_for_slot(slot).await;
+            if found.is_empty() {
+                had_empty_agy = true;
+            }
+            collected.extend(found);
+        } else if slot.vendor == "openai"
+            || slot.slot_id.contains("codex")
+            || slot
+                .adapter_args
+                .iter()
+                .any(|a| a.contains("codex_adapter"))
+        {
+            collected.extend(discover_codex_models_from_dir(slot));
+        } else {
+            collected.push(DiscoveredModelGroup {
+                slot_id: slot.slot_id.clone(),
+                vendor: slot.vendor.clone(),
+                family: slot.vendor.clone(),
+                model_id: slot.slot_id.clone(),
+                display_name: slot.slot_id.clone(),
+                efforts: vec![ModelEffortVariant {
+                    effort: "default".into(),
+                    label: "Default".into(),
+                    cli_model: slot.slot_id.clone(),
+                }],
+            });
+        }
+    }
+
+    if !had_empty_agy {
+        let mut guard = cache.write().await;
+        *guard = Some((Instant::now(), key, collected.clone()));
+    }
+    collected
 }

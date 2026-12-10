@@ -18,6 +18,7 @@ import type {
   A2uiSurfacePayload,
   ChatMessage,
   DiffFileEntry,
+  DiscoveredModelGroup,
   PendingQueueItem,
   QuotaSnapshot,
   RoleBot,
@@ -88,6 +89,7 @@ export function App() {
   const [projects, setProjects] = useState<string[]>([]);
   const [bots, setBots] = useState<RoleBot[]>([]);
   const [snapshots, setSnapshots] = useState<QuotaSnapshot[]>([]);
+  const [models, setModels] = useState<DiscoveredModelGroup[]>([]);
   const [contextSummary, setContextSummary] = useState<StudioContextSummary | null>(null);
   const [wsFiles, setWsFiles] = useState<WorkspaceFilesPayload | null>(null);
   const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
@@ -115,9 +117,10 @@ export function App() {
 
   const refreshMetadata = useCallback(async () => {
     try {
-      const [botsData, ctxData, filesData, diffData, a2uiData, stateData] =
+      const [botsData, modelsData, ctxData, filesData, diffData, a2uiData, stateData] =
         await Promise.all([
           studioApi.getBots(),
+          studioApi.getModels().catch(() => ({ models: [] as DiscoveredModelGroup[] })),
           studioApi.getContextSummary(),
           studioApi.getFiles(),
           studioApi.getDiff().catch(() => ({ base_ref: "HEAD", read_only: true, files: [] })),
@@ -128,6 +131,7 @@ export function App() {
       setProjects(botsData.projects);
       setBots(botsData.bots);
       setSnapshots(botsData.snapshots);
+      setModels(modelsData.models);
       setContextSummary(ctxData);
       setWsFiles(filesData);
       setDiffFiles(diffData.files);
@@ -348,6 +352,7 @@ export function App() {
             runState={runState}
             a2uiSurface={a2uiSurface}
             snapshots={snapshots}
+            models={models}
             contextSummary={contextSummary}
             wsFiles={wsFiles}
             sendKey={sendKey}

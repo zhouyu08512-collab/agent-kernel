@@ -13,6 +13,7 @@ import {
 import type {
   A2uiSurfacePayload,
   ChatMessage,
+  DiscoveredModelGroup,
   PendingQueueItem,
   QuotaSnapshot,
   RoleBot,
@@ -24,6 +25,7 @@ import { getBootConfig, studioApi } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
 import { A2uiCardRenderer } from "./A2uiCardRenderer";
+import { BotAvatar, TeamRoomAvatar } from "./BotAvatar";
 import { ComposerToolbar } from "./ComposerPopovers";
 import { MarkdownView } from "./MarkdownView";
 import type { BusyBehaviorPref, SendKeyPref } from "./SettingsDialog";
@@ -93,6 +95,7 @@ interface ChatStageProps {
   runState: StudioRunState;
   a2uiSurface: A2uiSurfacePayload | null;
   snapshots: QuotaSnapshot[];
+  models: DiscoveredModelGroup[];
   contextSummary: StudioContextSummary | null;
   wsFiles: WorkspaceFilesPayload | null;
   sendKey: SendKeyPref;
@@ -121,6 +124,7 @@ export function ChatStage({
   runState,
   a2uiSurface,
   snapshots,
+  models,
   contextSummary,
   wsFiles,
   sendKey,
@@ -286,34 +290,40 @@ export function ChatStage({
     textareaRef.current?.focus();
   };
 
-  const handleSelectRoute = async (slotId: string | null, effort: string | null) => {
+  const handleSelectRoute = async (
+    slotId: string | null,
+    model: string | null,
+    effort: string | null,
+  ) => {
     try {
       if (activeBot) {
         await studioApi.saveBot({
           ...activeBot,
           preferred_slot: slotId,
+          model,
           reasoning_effort: effort,
         });
       } else {
-        await Promise.all(
-          bots.map((b) =>
-            studioApi.saveBot({
-              ...b,
-              preferred_slot: slotId,
-              reasoning_effort: effort,
-            }),
-          ),
-        );
+        for (const b of bots) {
+          await studioApi.saveBot({
+            ...b,
+            preferred_slot: slotId,
+            model,
+            reasoning_effort: effort,
+          });
+        }
       }
       onRefreshAll();
       showNotice(
-        slotId
-          ? `${lang === "zh" ? "已切换路由:" : "Switched route:"} ${slotId}${
-              effort ? ` · ${effort}` : ""
+        model
+          ? `${lang === "zh" ? "已切换模型:" : "Model:"} ${model}${
+              effort ? ` (${effort})` : ""
             }`
-          : lang === "zh"
-            ? "已切换为自动智能路由"
-            : "Switched to Auto Router",
+          : slotId
+            ? `${lang === "zh" ? "已切换路由:" : "Slot:"} ${slotId}`
+            : lang === "zh"
+              ? "已切换为自动智能路由"
+              : "Switched to Auto Router",
       );
     } catch (err) {
       showNotice(String(err));
@@ -332,9 +342,7 @@ export function ChatStage({
     }),
   );
 
-  const headerTitle = activeBot
-    ? `${activeBot.avatar} ${activeBot.name}`
-    : `# ${t(lang, "teamRoom")}`;
+  const headerTitle = activeBot ? activeBot.name : `# ${t(lang, "teamRoom")}`;
   const headerSub = activeBot ? activeBot.tagline : "PM · Design · Eng · Critic";
 
   return (
@@ -350,11 +358,18 @@ export function ChatStage({
     >
       {/* Calm 52px Chat Header — No cluttered topbars */}
       <header className="relative flex h-[52px] shrink-0 select-none items-center justify-between border-b border-edge px-5">
-        <div className="min-w-0">
-          <div className="truncate text-[14.5px] font-semibold text-ink">
-            {headerTitle}
+        <div className="flex min-w-0 items-center gap-2.5">
+          {activeBot ? (
+            <BotAvatar botId={activeBot.id} avatar={activeBot.avatar} size="md" />
+          ) : (
+            <TeamRoomAvatar size="md" />
+          )}
+          <div className="min-w-0">
+            <div className="truncate text-[14.5px] font-semibold text-ink">
+              {headerTitle}
+            </div>
+            <div className="truncate text-[11.5px] text-ink-tertiary">{headerSub}</div>
           </div>
-          <div className="truncate text-[11.5px] text-ink-tertiary">{headerSub}</div>
         </div>
 
         <div className="flex items-center gap-1">
@@ -456,9 +471,12 @@ export function ChatStage({
                 ) : (
                   <div className="w-full max-w-[92%] space-y-1.5">
                     <div className="flex items-center gap-2 text-[12.5px]">
-                      <span className="font-semibold text-ink">
-                        {msg.bot_avatar} {msg.bot_name}
-                      </span>
+                      <BotAvatar
+                        botId={msg.bot_id ?? "assistant"}
+                        avatar={msg.bot_avatar}
+                        size="xs"
+                      />
+                      <span className="font-semibold text-ink">{msg.bot_name}</span>
                       {advanced && msg.model_used && (
                         <span className="font-mono text-[11px] text-ink-tertiary">
                           {msg.slot_used} · {msg.model_used}
@@ -727,13 +745,16 @@ export function ChatStage({
                   activeBot={activeBot}
                   bots={bots}
                   snapshots={snapshots}
+                  models={models}
                   contextSummary={contextSummary}
                   wsFiles={wsFiles}
                   onOpenFilePicker={() => fileInputRef.current?.click()}
                   onInsertText={insertSnippet}
                   onOpenSideNote={onOpenSideNote}
                   onSelectNav={onSelectNav}
-                  onSelectRoute={(slot, eff) => void handleSelectRoute(slot, eff)}
+                  onSelectRoute={(slot, model, eff) =>
+                    void handleSelectRoute(slot, model, eff)
+                  }
                   onOpenSettings={onOpenSettings}
                   onRefreshMetadata={onRefreshAll}
                 />

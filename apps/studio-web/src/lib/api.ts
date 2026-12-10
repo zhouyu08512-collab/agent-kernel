@@ -245,6 +245,21 @@ export interface KernelStatePayload {
   control_origin?: string;
 }
 
+export interface ModelEffortVariant {
+  effort: string;
+  label: string;
+  cli_model: string;
+}
+
+export interface DiscoveredModelGroup {
+  slot_id: string;
+  vendor: string;
+  family: string;
+  model_id: string;
+  display_name: string;
+  efforts: ModelEffortVariant[];
+}
+
 export type A2uiSurfacePayload = Array<Record<string, unknown>>;
 
 async function apiGet<T>(path: string): Promise<T> {
@@ -288,6 +303,10 @@ export const studioApi = {
       bots: RoleBot[];
       snapshots: QuotaSnapshot[];
     }>("/api/studio/bots"),
+  getModels: () =>
+    apiGet<{
+      models: DiscoveredModelGroup[];
+    }>("/api/studio/models"),
   saveBot: (bot: RoleBot) => apiPost<{ bots: RoleBot[] }>("/api/studio/bots", bot),
   deleteBot: (id: string) =>
     apiPost<{ bots: RoleBot[] }>("/api/studio/bots/delete", { id }),
