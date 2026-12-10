@@ -223,5 +223,32 @@
   1. **TaroBird vs Grok Bot 融合裁决（[docs/research/interaction-paradigm-decision.md](./research/interaction-paradigm-decision.md)）**：明确拒绝重型 Electron IM 聊天工作台与 12 窗监控墙；确立对话留宿主、独立轻量原生程序 `agent-kernel-hud`（~2MB）承担 10 秒导演审批收件箱与跨宿主权限隔离（对齐 Grok Bot 的外部 HITL Gate + Live Preview 与 TaroBird 的三栏/行级 Diff 批注精华）。
   2. **多文档分责互链（[AGENTS.md](../AGENTS.md)）**：锁定「[BUGLOG.md](./BUGLOG.md) ↔ [REQUIREMENTS.md](./REQUIREMENTS.md) ↔ [ROADMAP_CHECKLIST.md](./ROADMAP_CHECKLIST.md) ↔ [docs/research/](./research/) ↔ [SKILL.md](../skills/agent-kernel/SKILL.md)」单责边界与同步更新规则，做到发现即双写、闭环即同更。
 
+---
+
+## 六、四层共享上下文与下一代 Studio 混合重构需求（方案 1 · `OpenMausBot` + `TaroBird` 融创）
+
+> **上游方案裁决**：[openmausbot-synthesis.md](./research/openmausbot-synthesis.md) · **规划蓝图**：[PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md) · **合规声明**：[NOTICE](../NOTICE)
+
+### REQ-034：四层共享上下文架构（`.studio/` 六大支柱）与统一 `Assignment` Coordinator 运行时
+- **状态**：`In Progress — Phase 1 Docs Done`（排期：[ROADMAP `T-15` / `T-16`](./ROADMAP_CHECKLIST.md)）
+- **详细要求**：
+  1. **项目级六大共享上下文（[`.studio/README.md`](../.studio/README.md)）**：在仓库级建立 Git 可版本化的 **`Plans / Docs / Designs / Tasks / Skills / Memories`** 六大统一目录，供所有人类角色（Teammates）、顶层 Coordinator（默认 `pm` / `design` / `eng` / `critic`）与并行执行 Agent 共享唯一真相源，彻底打破单 Bot 记忆孤岛。
+  2. **统一 `Assignment` 运行时（Phase 2 `src/runtime.rs`）**：将 1:1 对话、群聊 `@点名`、Coordinator 拆单与定时例行任务收口至单表 `assignments` 与不可变审计表 `assignment_events`；支持 `work | consult | notify` 三模式、忙等自动唤醒（`waiting`）、崩溃重启保护（未完成任务重开一律转 `paused` 等确认）及不可逆终态约束。
+  3. **防递归雪崩与双轨执行（[coordinators-roster.md](../.studio/docs/coordinators-roster.md)）**：默认限制 `MAX_DEPTH = 1`（仅显式 `can_delegate: true` 的 Coordinator 可展开子作业，受总预算与 `max_handoffs` 硬熔断）；轻量讨论/调研/单文件原型走共享轨（附带 `checkpoint_sha` 一键撤回），重代码重构走独立 Git Worktree + `Combiner` + 异构审查。
+
+### REQ-035：可审计 Markdown 记忆层与可移植 Skill/Team 安全审批生命周期
+- **状态**：`Planned — Phase 2`（排期：[ROADMAP `T-16`](./ROADMAP_CHECKLIST.md)）
+- **详细要求**：
+  1. **Markdown 记忆层（`src/memory.rs` · [PROJECT_MEMORY.md](../.studio/memories/PROJECT_MEMORY.md)）**：支持主记忆文件、主题笔记（YAML frontmatter `title / description / aliases`）、SQLite FTS 每轮自动精准召回、`until YYYY-MM-DD` 自动过期隐藏与归档、写入前强制 `redactSecrets` 密钥打码、Prompt 防注入安全围栏，以及基于 [JOURNAL.md](../.studio/memories/JOURNAL.md) 的逐条记忆 **1-Click Undo**。
+  2. **Skill 与团队包安全审批机制（`src/skills_pkg.rs` · [REGISTRY.md](../.studio/skills/REGISTRY.md)）**：支持单 `.md` 技能与便携团队包解析导入；**所有新学或导入技能默认处于 `staged / disabled` 状态**，必须经人类明确点击批准才可激活注入 Coordinator；导出分享时物理剥离记忆、聊天记录、密钥、Token 指针与本机绝对路径。
+
+### REQ-036：解耦式 React Studio 前端（`apps/studio-web`）与不杀进程 `Steer vs Queue`
+- **状态**：`Planned — Phase 3`（排期：[ROADMAP `T-17`](./ROADMAP_CHECKLIST.md)）
+- **详细要求**：
+  1. **合规摘取 Apache-2.0 组件构建 `apps/studio-web`（[DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）**：保留 Rust ~10MB 微内核与 `~2MB` 跨平台原生 WebView 壳（`apps/hud`），以 React 19 + Vite + Tailwind 重构前端；合法借鉴/复用 `OpenMausBot`（Apache-2.0 OSS 核心，严禁引入 `enterprise/` 或商标，严格零引入 `tarobird` AGPL 源码）设计 Token、双模式、`⌘K` 命令面板、`⌘⇧K` 旁路追问与流式 Markdown 渲染。
+  2. **`Simple / Advanced` 不重排双模式与六大共享上下文视图**：默认开启极简 `Simple` 模式（安静无红点噪音），一键原地切换 `Advanced` 展开真实模型/档位、5h/Weekly 额度条、命中记忆与并行拓扑；左栏集成 Team Room + Coordinators + `Plans/Docs/Designs/Tasks/Skills/Memories`，右栏常驻 `17421` 实时隔离预览（含参考图并排对比）与只读行级 `DiffViewer`（点击代码行直插 `[file:path#Lxx] <意见>`）。
+  3. **不杀进程 `Steer vs Queue`（`src/steer.rs`）**：运行中按 Enter 零延迟进入可编辑/重排的 Pending Queue，双击 Enter 或点 Steer 经引擎安全协议边界注入纠正指令（`Steered | Refused | Indeterminate`），严禁通过 `SIGTERM/killpg` 粗暴打断思考过程；配合 SSE 增量流与流式行零入场动画，实现万行日志不卡顿。
+
+
 
 

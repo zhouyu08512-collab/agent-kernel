@@ -13,7 +13,8 @@
 | [docs/BUGLOG.md](./docs/BUGLOG.md) | 实测故障台账：发现时间、复现证据、根因剖析、状态（`Open`/`Fixed`） | 关联的 `REQ-xxx` 与验收测试/提交 | 长篇交互选型论证、未拆解的远期愿望 |
 | [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) | 规格与契约真相：详细能力需求（`REQ-xxx`）、协议字段、验收标准与状态 | 引发该需求的 `BUG-xxx`、调研依据与 `ROADMAP_CHECKLIST.md` | 具体排期顺序与微调吐槽 |
 | [docs/ROADMAP_CHECKLIST.md](./docs/ROADMAP_CHECKLIST.md) | 唯一全量排期与进度清单：`[x]`/`[~]`/`[ ]`、原子子任务 `T-xxx`、涉及文件与验收里程碑 | 对应的 `REQ-xxx`、`BUG-xxx` 与调研决策文件 | 大段背景分析与重复规范正文 |
-| [docs/research/](./docs/research/) | 外部架构对比、UX 范式评估、取舍裁决记录（如 `tarobird-deep-dive.md`、`interaction-paradigm-decision.md`） | 落地承接的 `REQ-xxx` 与 `T-xxx` | 已过期且未标状态的历史草稿 |
+| [docs/research/](./docs/research/) | 外部架构对比、UX 范式评估、取舍裁决记录（如 `openmausbot-synthesis.md`、`tarobird-deep-dive.md`、`interaction-paradigm-decision.md`） | 落地承接的 `REQ-xxx` 与 `T-xxx` | 已过期且未标状态的历史草稿 |
+| [.studio/](./.studio/README.md) | 项目级六大共享上下文工作区（`Plans / Docs / Designs / Tasks / Skills / Memories`）：供 Teammates、Coordinators 与并行 Agent 共读共写 | 关联 [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md)、[docs/ROADMAP_CHECKLIST.md](./docs/ROADMAP_CHECKLIST.md) 与 [NOTICE](./NOTICE) | 禁止存明文 API Key/Token/私密聊天归档 |
 | [skills/agent-kernel/SKILL.md](./skills/agent-kernel/SKILL.md) | 宿主 Agent（Codex / Antigravity / Claude Code）接入守则、强制闸门流程与 CLI 调用规范 | CLI 真实参数、`approve-gate`/`reject-gate`/`--resume-task` | 跳过人类闸门的快捷绕过建议 |
 
 ### 强制同步规则（No Orphan Issue Rule）
@@ -35,4 +36,4 @@
    cargo test
    ```
 3. **临时分支卫生**：临时并行切片分支 `kernel/<task_id>/*` 必须在任务收尾与 `doctor --fix` 时自动清理；交付分支 `ak/<task_id>`（或 `ak/<task_id>-wip`）与 `main` 严禁误删。
-4. **许可证保留**：本仓库采用 PolyForm Noncommercial 1.0.0 + 商业双许可，不得在自动化重构中删除或篡改 `LICENSE` 与版权声明。
+4. **许可证与第三方来源合规**：本仓库采用 PolyForm Noncommercial 1.0.0 + 商业双许可，不得在自动化重构中删除或篡改 `LICENSE`、`COMMERCIAL_LICENSE.md` 与 `NOTICE`。摘取 `OpenMausBot` 核心 Apache-2.0 代码时，必须严格排除 `enterprise/` 与商标吉祥物并在派生文件保留原声明与修改说明；**严禁复制或移植任何 `tarobird`（AGPL-3.0-only）源码**（[openmausbot-synthesis.md](./docs/research/openmausbot-synthesis.md)）。

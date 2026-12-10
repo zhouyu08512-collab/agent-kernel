@@ -1,0 +1,36 @@
+# NOTICE
+
+`agent-kernel`
+Copyright 2026 agent-kernel Contributors.
+
+This product is licensed under the **PolyForm Noncommercial License 1.0.0** ([LICENSE](./LICENSE))
+for noncommercial use, and requires a separate commercial license ([COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md))
+for any commercial use.
+
+---
+
+## Third-Party Attributions & Clean-Room Boundaries
+
+### 1. Components & Design Assets Derived Under Apache License 2.0
+When building `apps/studio-web` and related UI/runtime components under Scheme 1 (see
+`docs/research/openmausbot-synthesis.md`), selected non-enterprise UI components, design tokens,
+and protocol schemas are adapted or derived from the open-source core of **OpenMausBot**:
+
+- Upstream Project: `milind-soni/OpenMausBot` (https://github.com/milind-soni/OpenMausBot)
+- Upstream Copyright: Copyright © 2026 Milind Soni and OpenMausBot contributors
+- Upstream License: **Apache License 2.0** (https://www.apache.org/licenses/LICENSE-2.0)
+- **Strict Exclusion Notice**:
+  1. Nothing from OpenMausBot's `enterprise/` directory is included or used in this repository.
+  2. Trademarks, service marks, product names ("OpenMausBot", "MausBot", "Supamaus"), and
+     proprietary mascot artwork are explicitly excluded; this software operates strictly under
+     the **agent-kernel** / **Agent Kernel Studio** identity.
+  3. Every source file adapted from OpenMausBot retains its original Apache-2.0 copyright
+     notice and includes a prominent notice stating that modifications were made.
+
+### 2. Clean-Room Architectural Inspiration Only (Zero Source Inclusion)
+- **`cloveric/tarobird`** (`AGPL-3.0-only`): Studied strictly for high-level architectural and UX
+  patterns (three-pane workspace rail, line-level diff annotation workflow, probe process-tree
+  isolation, non-animated streaming rows) documented in `docs/research/tarobird-deep-dive.md`.
+  **Zero source code from `tarobird` is copied or included in this repository.**
+- **`FoundationAgents/MetaGPT`** (`MIT`) & **xAI Grok Bot**: Studied conceptually for
+  structured role handoffs, persistent role bots, and external HITL gates.

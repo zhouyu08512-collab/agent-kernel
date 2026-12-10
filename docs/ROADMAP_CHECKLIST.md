@@ -17,6 +17,7 @@
 | **方案 B（真实项目采样）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑需求并用 `evolve-propose` 收集实测数据 | **`[~]` 进行中** |
 | **方案 A（下一站防盲跑）** | **Milestone 2 (`T-04 ~ T-06`)** | 无头真机视觉验收 `Visual Reality Critic` + `--contract-first` 契约锁 + `P0/P1/P2` 边际刹车 | **`[ ]` 待开工** |
 | **独立桌面角色工作室 (`v0.6.1`)** | **Milestone 3 (`REQ-027`)** | **`Agent Kernel Studio`（[src/studio.rs](../src/studio.rs)、[src/live_ui.rs](../src/live_ui.rs)、[apps/hud](../apps/hud/src/main.rs)）**：预设 5 类 Role Bots + 群聊 `@点名` + 拖拽参考图 + 右侧真实可操作预览 & 文档阅读 | **`[x]` 已落地并启用** |
+| **四层共享上下文与 React Studio (`v0.7-studio`)** | **Milestone 3.5 (`T-15 ~ T-18`)** | 方案 1（`OpenMausBot` Apache-2.0 + `TaroBird` 净室精华 + Rust 内核）：`.studio/` 六大共享上下文 + `Assignment` + 记忆/技能 + `apps/studio-web` | **`[~]` Phase 1 已完成 ✅，Phase 2–4 按步推进** |
 | **远期扩展 (`v0.7 → v1.0+`)** | **Milestone 4–5 (`T-10 ~ T-14`)** | 原生探针加固、0-Token 验证插件、PWA `--bind-lan` 扫码审批、DAG 视图与开放标准 | **`[ ]` 远期规划** |
 
 ---
@@ -144,6 +145,34 @@
   - **涉及文件**：`src/live_ui.rs`
   - [ ] **T-09.1** 实现 `GET /api/events/stream`（Server-Sent Events），`events.jsonl` 追加一行即实时增量推送前端（替代 2.5s 全量轮询）并保留断线重连兜底；
   - [ ] **T-09.2** `/api/state` 声明显式 Capability 标签，保持老客户端与 HUD 的前向/后向安全兼容。
+
+---
+
+### Milestone 3.5 · `v0.7-studio` 四层共享上下文架构与 React Studio 重构（方案 1 · 一步步推进）
+
+> 采纳三方对比决策（[openmausbot-synthesis.md](./research/openmausbot-synthesis.md) · [PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md) · [NOTICE](../NOTICE)）：坚守 Rust 微内核与 2MB 原生 WebView 壳，按四阶段稳步落地 `Plans / Docs / Designs / Tasks / Skills / Memories` 六大共享上下文及下一代界面。
+
+- [x] **T-15 · Phase 1：六大共享上下文 `.studio/` 规范与互链文档底座**（[REQ-034](./REQUIREMENTS.md#req-034)）
+  - [x] 建立 [openmausbot-synthesis.md](./research/openmausbot-synthesis.md) 与根目录 [NOTICE](../NOTICE)（明确 `OpenMausBot` Apache-2.0 合规边界、`enterprise/` 排除及 `tarobird` AGPL 零源码引入）；
+  - [x] 建立 `.studio/` 六大支柱完整基线：[plans/PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md)、[docs/INDEX & Roster](../.studio/docs/INDEX.md)、[designs/DES-001](../.studio/designs/DES-001-studio-ui-spec.md)、[tasks/BOARD.md](../.studio/tasks/BOARD.md)、[skills/REGISTRY.md](../.studio/skills/REGISTRY.md)、[memories/PROJECT_MEMORY.md & JOURNAL.md](../.studio/memories/PROJECT_MEMORY.md)；
+  - [x] 全量链接可达性与零密钥扫描通过。
+
+- [ ] **T-16 · Phase 2：Rust 统一 `Assignment` 运行时、`Steer/Queue` 与记忆/技能引擎**（[REQ-034](./REQUIREMENTS.md#req-034) / [REQ-035](./REQUIREMENTS.md#req-035)）
+  - **涉及文件**：`src/runtime.rs`、`src/steer.rs`、`src/memory.rs`、`src/skills_pkg.rs`、`src/store/`
+  - [ ] **T-16.1** 落地 `assignments` + `assignment_events` 状态机（`work|consult|notify`、`waiting` 自动唤醒、重启转 `paused`、`MAX_DEPTH = 1` 与 Coordinator 白名单放行）；
+  - [ ] **T-16.2** 落地 `Steer vs Queue` 三态协议（`Steered|Refused|Indeterminate`）与独立 Pending Queue，不杀进程向运行中回合插话；
+  - [ ] **T-16.3** 落地项目级 `.studio/memories/` FTS 索引召回、`until YYYY-MM-DD` 过期自动隐藏、写入前 `redactSecrets` 脱敏、Prompt 注入围栏与 `JOURNAL.md` 1-Click Undo；
+  - [ ] **T-16.4** 落地单 `.md` 技能与便携团队包解析，强制 `imports land staged/disabled` 人工启用门禁与脱敏导出。
+
+- [ ] **T-17 · Phase 3：`apps/studio-web` React 19 Studio 与行级 Diff 精调**（[REQ-036](./REQUIREMENTS.md#req-036) / [DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）
+  - **涉及文件**：`apps/studio-web/`、`src/live_ui.rs`、`apps/hud/src/main.rs`
+  - [ ] **T-17.1** 基于 OpenMausBot（Apache-2.0，保留声明）构建轻量化 React 19 + Vite + Tailwind UI，整合 `Simple / Advanced` 双模式与极简状态点；
+  - [ ] **T-17.2** 落地左栏 `Team Room + Coordinators + 6 大 Shared Context`、中栏专用资产编辑器 & 原位刷新的 Delegation 进度卡、右栏 `17421` 预览（参考图并排对照）与只读行级 `DiffViewer`（点击代码行直接 `@Steer/Queue`）；
+  - [ ] **T-17.3** 打通 SSE 增量推流、Chromium E2E 零动画/对比度/安全隔离验证，并内嵌至 `agent-kernel` + `agent-kernel-hud`。
+
+- [ ] **T-18 · Phase 4：端到端实战验证与可移植团队包生态**（[PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md)）
+  - [ ] **T-18.1** 在真实项目跑通「`pm` 调研 → `design` 原型参考图对照 → `eng` 多 Worktree 并行编码 → `critic` 异构实机验收」全流程；
+  - [ ] **T-18.2** 验证 `.studio/` 单 `.md` 团队/技能包导出至干净仓库一键导入复现（零密钥、零私有记忆泄漏）。
 
 ---
 
