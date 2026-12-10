@@ -136,7 +136,7 @@ export function SharedContextView({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-app">
       {/* 52px Editorial Header */}
-      <header className="flex h-[52px] shrink-0 items-center justify-between border-b border-edge px-5">
+      <header className="flex h-[52px] shrink-0 select-none items-center justify-between border-b border-edge px-5">
         <div className="flex items-center gap-3 min-w-0">
           <div className="text-[15px] font-semibold text-ink">
             {t(lang, pillar)}

@@ -417,11 +417,16 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> 
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
+    let max_body = if path == "/api/studio/upload" {
+        16 * 1024 * 1024
+    } else {
+        2 * 1024 * 1024
+    };
     let content_len = headers
         .get("content-length")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0)
-        .min(1024 * 1024);
+        .min(max_body);
     let mut body = vec![0u8; content_len];
     if content_len > 0 {
         reader.read_exact(&mut body).await.ok()?;
@@ -2852,7 +2857,38 @@ async fn handle_control_connection(mut stream: TcpStream, ctx: ControlServerCtx)
 
     if req.method == "GET" && req.path == "/api/studio/files" {
         let repo = active_repo.read().await.clone();
-        let files = list_workspace_files(&repo);
+        let mut files = list_workspace_files(&repo);
+        let git_ref = resolve_preview_git_ref(&repo, None).await;
+        for f in git_list_preview_files(&repo, &git_ref).await {
+            let low = f.to_ascii_lowercase();
+            if low.ends_with(".html") || low.ends_with(".htm") {
+                if f != "apps/studio-web/dist/index.html" && !files.preview_html_files.contains(&f)
+                {
+                    files.preview_html_files.push(f);
+                }
+            } else if low.ends_with(".md") || low.ends_with(".markdown") {
+                if !files.doc_files.contains(&f) {
+                    files.doc_files.push(f);
+                }
+            } else if (low.ends_with(".png")
+                || low.ends_with(".jpg")
+                || low.ends_with(".jpeg")
+                || low.ends_with(".webp")
+                || low.ends_with(".svg"))
+                && !files.upload_files.contains(&f)
+            {
+                files.upload_files.push(f);
+            }
+        }
+        files
+            .preview_html_files
+            .retain(|f| f != "apps/studio-web/dist/index.html");
+        files.preview_html_files.sort();
+        files.preview_html_files.dedup();
+        files.doc_files.sort();
+        files.doc_files.dedup();
+        files.upload_files.sort();
+        files.upload_files.dedup();
         let body = serde_json::to_vec(&files).unwrap_or_default();
         write_http_response(
             &mut stream,
@@ -2883,6 +2919,74 @@ async fn handle_control_connection(mut stream: TcpStream, ctx: ControlServerCtx)
                     &body,
                 )
                 .await;
+            }
+            Err(KernelError::NotFound(_)) => {
+                let clean = sanitize_rel_path(&format!("/{rel}"));
+                let safe_clean = clean.filter(|c| !is_forbidden_preview_rel(c));
+                if let Some(clean_rel) = safe_clean {
+                    let git_ref = resolve_preview_git_ref(&repo, None).await;
+                    let spec = format!("{git_ref}:{clean_rel}");
+                    let out = Command::new("git")
+                        .args(["show", &spec])
+                        .current_dir(&repo)
+                        .output()
+                        .await;
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            let max_bytes = 512 * 1024;
+                            let content = if o.stdout.len() > max_bytes {
+                                format!(
+                                    "{}\n\n... [Truncated at 512 KiB of {} bytes]",
+                                    String::from_utf8_lossy(&o.stdout[..max_bytes]),
+                                    o.stdout.len()
+                                )
+                            } else {
+                                String::from_utf8_lossy(&o.stdout).to_string()
+                            };
+                            let body = serde_json::to_vec(&serde_json::json!({
+                                "path": clean_rel,
+                                "content": content,
+                                "git_ref": git_ref,
+                            }))
+                            .unwrap_or_default();
+                            write_http_response(
+                                &mut stream,
+                                "200 OK",
+                                "application/json",
+                                &sec_headers,
+                                &body,
+                            )
+                            .await;
+                        }
+                        _ => {
+                            let body = serde_json::to_vec(&serde_json::json!({
+                                "error": format!("{clean_rel}: not found in workspace or {git_ref}")
+                            }))
+                            .unwrap_or_default();
+                            write_http_response(
+                                &mut stream,
+                                "404 Not Found",
+                                "application/json",
+                                &sec_headers,
+                                &body,
+                            )
+                            .await;
+                        }
+                    }
+                } else {
+                    let body = serde_json::to_vec(&serde_json::json!({
+                        "error": "forbidden file path"
+                    }))
+                    .unwrap_or_default();
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &sec_headers,
+                        &body,
+                    )
+                    .await;
+                }
             }
             Err(e) => {
                 let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))

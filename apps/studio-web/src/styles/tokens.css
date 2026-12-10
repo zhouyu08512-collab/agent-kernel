@@ -62,6 +62,36 @@
   --ak-user-ink-light: #fcfcfc;
   --ak-user-ink-dark: #f5f5f5;
 
+  /* Semantic Markdown, Inline Code, Syntax & Callout tokens (Daylight / Midnight) */
+  --ak-code-bg-light: #f1f3f5;
+  --ak-code-bg-dark: #262930;
+  --ak-code-ink-light: #b42318;
+  --ak-code-ink-dark: #fda29b;
+  --ak-code-border-light: rgba(28, 28, 28, 0.09);
+  --ak-code-border-dark: rgba(245, 245, 245, 0.11);
+
+  --ak-syn-kw-light: #7c3aed;
+  --ak-syn-kw-dark: #c4b5fd;
+  --ak-syn-str-light: #047857;
+  --ak-syn-str-dark: #6ee7b7;
+  --ak-syn-num-light: #b45309;
+  --ak-syn-num-dark: #fbbf24;
+  --ak-syn-com-light: #6b7280;
+  --ak-syn-com-dark: #9ca3af;
+  --ak-syn-key-light: #0369a1;
+  --ak-syn-key-dark: #7dd3fc;
+
+  --ak-callout-note-light: #126fd4;
+  --ak-callout-note-dark: #60a5fa;
+  --ak-callout-tip-light: #007a44;
+  --ak-callout-tip-dark: #38d591;
+  --ak-callout-important-light: #7c3aed;
+  --ak-callout-important-dark: #a78bfa;
+  --ak-callout-warn-light: #b45309;
+  --ak-callout-warn-dark: #fbbf24;
+  --ak-callout-danger-light: #cd2834;
+  --ak-callout-danger-dark: #fb7185;
+
   /* Default (light) + @media prefers-color-scheme fallback */
   --ak-app: var(--ak-app-light);
   --ak-panel: var(--ak-panel-light);
@@ -83,6 +113,19 @@
   --ak-danger: var(--ak-danger-light);
   --ak-user-bubble: var(--ak-user-bubble-light);
   --ak-user-ink: var(--ak-user-ink-light);
+  --ak-code-bg: var(--ak-code-bg-light);
+  --ak-code-ink: var(--ak-code-ink-light);
+  --ak-code-border: var(--ak-code-border-light);
+  --ak-syn-kw: var(--ak-syn-kw-light);
+  --ak-syn-str: var(--ak-syn-str-light);
+  --ak-syn-num: var(--ak-syn-num-light);
+  --ak-syn-com: var(--ak-syn-com-light);
+  --ak-syn-key: var(--ak-syn-key-light);
+  --ak-callout-note: var(--ak-callout-note-light);
+  --ak-callout-tip: var(--ak-callout-tip-light);
+  --ak-callout-important: var(--ak-callout-important-light);
+  --ak-callout-warn: var(--ak-callout-warn-light);
+  --ak-callout-danger: var(--ak-callout-danger-light);
 
   @media (prefers-color-scheme: dark) {
     --ak-app: var(--ak-app-dark);
@@ -105,6 +148,19 @@
     --ak-danger: var(--ak-danger-dark);
     --ak-user-bubble: var(--ak-user-bubble-dark);
     --ak-user-ink: var(--ak-user-ink-dark);
+    --ak-code-bg: var(--ak-code-bg-dark);
+    --ak-code-ink: var(--ak-code-ink-dark);
+    --ak-code-border: var(--ak-code-border-dark);
+    --ak-syn-kw: var(--ak-syn-kw-dark);
+    --ak-syn-str: var(--ak-syn-str-dark);
+    --ak-syn-num: var(--ak-syn-num-dark);
+    --ak-syn-com: var(--ak-syn-com-dark);
+    --ak-syn-key: var(--ak-syn-key-dark);
+    --ak-callout-note: var(--ak-callout-note-dark);
+    --ak-callout-tip: var(--ak-callout-tip-dark);
+    --ak-callout-important: var(--ak-callout-important-dark);
+    --ak-callout-warn: var(--ak-callout-warn-dark);
+    --ak-callout-danger: var(--ak-callout-danger-dark);
   }
 
   @supports (color: light-dark(white, black)) {
@@ -128,6 +184,19 @@
     --ak-danger: light-dark(var(--ak-danger-light), var(--ak-danger-dark));
     --ak-user-bubble: light-dark(var(--ak-user-bubble-light), var(--ak-user-bubble-dark));
     --ak-user-ink: light-dark(var(--ak-user-ink-light), var(--ak-user-ink-dark));
+    --ak-code-bg: light-dark(var(--ak-code-bg-light), var(--ak-code-bg-dark));
+    --ak-code-ink: light-dark(var(--ak-code-ink-light), var(--ak-code-ink-dark));
+    --ak-code-border: light-dark(var(--ak-code-border-light), var(--ak-code-border-dark));
+    --ak-syn-kw: light-dark(var(--ak-syn-kw-light), var(--ak-syn-kw-dark));
+    --ak-syn-str: light-dark(var(--ak-syn-str-light), var(--ak-syn-str-dark));
+    --ak-syn-num: light-dark(var(--ak-syn-num-light), var(--ak-syn-num-dark));
+    --ak-syn-com: light-dark(var(--ak-syn-com-light), var(--ak-syn-com-dark));
+    --ak-syn-key: light-dark(var(--ak-syn-key-light), var(--ak-syn-key-dark));
+    --ak-callout-note: light-dark(var(--ak-callout-note-light), var(--ak-callout-note-dark));
+    --ak-callout-tip: light-dark(var(--ak-callout-tip-light), var(--ak-callout-tip-dark));
+    --ak-callout-important: light-dark(var(--ak-callout-important-light), var(--ak-callout-important-dark));
+    --ak-callout-warn: light-dark(var(--ak-callout-warn-light), var(--ak-callout-warn-dark));
+    --ak-callout-danger: light-dark(var(--ak-callout-danger-light), var(--ak-callout-danger-dark));
   }
 
   --ak-edge: color-mix(in srgb, var(--ak-ink) 9%, transparent);
@@ -173,13 +242,39 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
-*:focus-visible {
-  outline: 2px solid var(--ak-focus);
-  outline-offset: 2px;
+@layer base {
+  *:focus-visible {
+    outline: 2px solid var(--ak-focus);
+    outline-offset: 2px;
+  }
+}
+
+.composer-textarea:focus,
+.composer-textarea:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .composer-elevation {
   box-shadow: var(--ak-composer-shadow);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.composer-elevation:focus-within {
+  border-color: color-mix(in srgb, var(--ak-accent) 42%, var(--ak-hairline));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ak-accent) 10%, transparent),
+    var(--ak-composer-shadow);
+}
+
+/* Prevent browser text selection & blue highlight boxes during splitter drags */
+html.is-resizing,
+html.is-resizing *,
+html.is-resizing *::before,
+html.is-resizing *::after {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  cursor: col-resize !important;
 }
 
 /* Split-pane vertical drag handles: invisible hairline until hovered/dragged */
@@ -190,6 +285,8 @@ body,
   cursor: col-resize;
   background: transparent;
   user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
   z-index: 15;
 }
 .resize-handle::before {

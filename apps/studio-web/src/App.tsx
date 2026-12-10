@@ -189,10 +189,16 @@ export function App() {
 
   // Split-pane drag handling
   useEffect(() => {
-    if (!draggingHandle) return;
+    if (!draggingHandle) {
+      document.documentElement.classList.remove("is-resizing");
+      return;
+    }
+    document.documentElement.classList.add("is-resizing");
+    window.getSelection()?.removeAllRanges();
     const onMove = (e: PointerEvent) => {
       const st = dragStartRef.current;
       if (!st) return;
+      window.getSelection()?.removeAllRanges();
       const dx = e.clientX - st.x;
       if (draggingHandle === "left") {
         const next = Math.max(200, Math.min(360, st.w + dx));
@@ -214,14 +220,20 @@ export function App() {
       }
     };
     const onUp = () => {
+      document.documentElement.classList.remove("is-resizing");
       setDraggingHandle(null);
       dragStartRef.current = null;
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
     return () => {
+      document.documentElement.classList.remove("is-resizing");
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
     };
   }, [draggingHandle, sidebarWidth]);
 
@@ -276,13 +288,29 @@ export function App() {
         onOpenCommandPalette={() => setCmdOpen(true)}
       />
 
+      {/* Full-viewport drag shield prevents iframes/text from stealing focus or selection */}
+      {draggingHandle !== null && (
+        <div className="fixed inset-0 z-50 cursor-col-resize select-none" />
+      )}
+
       {/* Left / Center Resize Splitter */}
       <div
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize sidebar"
         data-dragging={draggingHandle === "left"}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          window.getSelection()?.removeAllRanges();
+        }}
         onPointerDown={(e) => {
+          e.preventDefault();
+          window.getSelection()?.removeAllRanges();
+          try {
+            e.currentTarget.setPointerCapture?.(e.pointerId);
+          } catch {
+            // ignore unsupported pointer capture
+          }
           dragStartRef.current = { x: e.clientX, w: sidebarWidth };
           setDraggingHandle("left");
         }}
@@ -345,7 +373,18 @@ export function App() {
             aria-orientation="vertical"
             aria-label="Resize workspace rail"
             data-dragging={draggingHandle === "right"}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              window.getSelection()?.removeAllRanges();
+            }}
             onPointerDown={(e) => {
+              e.preventDefault();
+              window.getSelection()?.removeAllRanges();
+              try {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+              } catch {
+                // ignore unsupported pointer capture
+              }
               dragStartRef.current = { x: e.clientX, w: rightWidth };
               setDraggingHandle("right");
             }}

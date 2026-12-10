@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Edit3,
@@ -23,6 +23,59 @@ import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
 import { A2uiCardRenderer } from "./A2uiCardRenderer";
 import { MarkdownView } from "./MarkdownView";
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Failed to read file as data URL"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader error"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function normalizeUploadFilename(file: File, index: number): string {
+  const rawName = (file.name || "").trim();
+  if (rawName && rawName !== "image.png") {
+    return rawName;
+  }
+  const mime = (file.type || "").toLowerCase();
+  const ext =
+    mime === "image/jpeg" || mime === "image/jpg"
+      ? "jpg"
+      : mime === "image/webp"
+        ? "webp"
+        : mime === "image/gif"
+          ? "gif"
+          : mime === "image/svg+xml"
+            ? "svg"
+            : "png";
+  return `pasted-${Date.now()}-${index}.${ext}`;
+}
+
+function extractClipboardImages(dt: DataTransfer | null): File[] {
+  if (!dt) return [];
+  const fromItems: File[] = [];
+  for (const item of Array.from(dt.items ?? [])) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      const f = item.getAsFile();
+      if (f) fromItems.push(f);
+    }
+  }
+  if (fromItems.length > 0) {
+    return fromItems;
+  }
+  return Array.from(dt.files ?? []).filter(
+    (f) =>
+      f.type.startsWith("image/") ||
+      /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(f.name),
+  );
+}
 
 interface ChatStageProps {
   lang: Lang;
@@ -66,6 +119,7 @@ export function ChatStage({
   onControlAction,
 }: ChatStageProps) {
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [attachmentThumbs, setAttachmentThumbs] = useState<Record<string, string>>({});
   const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
   const [editingQueueText, setEditingQueueText] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -73,7 +127,18 @@ export function ChatStage({
   const lastBusyEnterRef = useRef<{ time: number; itemId?: string; text?: string } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { previewOrigin } = getBootConfig();
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const maxHeight = 260;
+    const nextHeight = Math.max(40, Math.min(el.scrollHeight, maxHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
+  }, [draftText]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "auto" });
@@ -85,17 +150,20 @@ export function ChatStage({
   };
 
   const handleUploadFiles = async (files: FileList | File[]) => {
-    for (const file of Array.from(files)) {
-      const buf = await file.arrayBuffer();
-      const bytes = new Uint8Array(buf);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) {
-        bin += String.fromCharCode(bytes[i]);
-      }
-      const b64 = btoa(bin);
+    const list = Array.from(files);
+    for (let idx = 0; idx < list.length; idx++) {
+      const file = list[idx];
       try {
-        const res = await studioApi.uploadAttachment(file.name, b64);
+        const dataUrl = await readFileAsDataUrl(file);
+        const filename = normalizeUploadFilename(file, idx);
+        const res = await studioApi.uploadAttachment(filename, dataUrl);
         setAttachments((prev) => [...prev, res.path]);
+        if (
+          file.type.startsWith("image/") ||
+          /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(filename)
+        ) {
+          setAttachmentThumbs((prev) => ({ ...prev, [res.path]: dataUrl }));
+        }
       } catch (e) {
         showNotice(String(e));
       }
@@ -138,6 +206,7 @@ export function ChatStage({
         };
         onDraftChange("");
         setAttachments([]);
+        setAttachmentThumbs({});
         onRefreshAll();
       } catch (e) {
         showNotice(String(e));
@@ -149,6 +218,7 @@ export function ChatStage({
       await studioApi.sendChat(threadId, trimmed, attachments);
       onDraftChange("");
       setAttachments([]);
+      setAttachmentThumbs({});
       onRefreshAll();
     } catch (e) {
       showNotice(String(e));
@@ -156,6 +226,9 @@ export function ChatStage({
   };
 
   const handleComposerKeyDown = async (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       const prev = lastBusyEnterRef.current;
@@ -220,7 +293,7 @@ export function ChatStage({
       }}
     >
       {/* Calm 52px Chat Header — No cluttered topbars */}
-      <header className="relative flex h-[52px] shrink-0 items-center justify-between border-b border-edge px-5">
+      <header className="relative flex h-[52px] shrink-0 select-none items-center justify-between border-b border-edge px-5">
         <div className="min-w-0">
           <div className="truncate text-[14.5px] font-semibold text-ink">
             {headerTitle}
@@ -304,7 +377,7 @@ export function ChatStage({
               >
                 {isUser ? (
                   <div className="max-w-[80%] rounded-[18px] bg-user-bubble px-4 py-2.5 text-[14px] text-user-ink">
-                    <MarkdownView content={msg.text} className="text-user-ink" />
+                    <MarkdownView content={msg.text} inverted showTaskSummary={false} />
                     {msg.attachments.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">
                         {msg.attachments.map((att) => (
@@ -504,7 +577,7 @@ export function ChatStage({
       <div className="shrink-0 px-5 pb-4 pt-1">
         <div className="mx-auto max-w-[760px]">
           {threadId === "team" && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
+            <div className="mb-2 flex select-none flex-wrap gap-1.5">
               {bots.map((b) => (
                 <button
                   key={b.id}
@@ -518,29 +591,73 @@ export function ChatStage({
             </div>
           )}
 
-          {attachments.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {attachments.map((att) => (
-                <span
-                  key={att}
-                  className="inline-flex items-center gap-1 rounded-full border border-hairline bg-panel px-2.5 py-0.5 font-mono text-[11px] text-ink"
-                >
-                  {att.split("/").pop()}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((a) => a !== att))
-                    }
-                    className="cursor-pointer text-ink-tertiary hover:text-danger"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          <div
+            onPaste={(e) => {
+              const images = extractClipboardImages(e.clipboardData);
+              if (images.length > 0) {
+                e.preventDefault();
+                void handleUploadFiles(images);
+              }
+            }}
+            className="composer-elevation flex flex-col gap-2 rounded-[20px] border border-hairline bg-composer px-4 pt-3 pb-2.5"
+          >
+            {attachments.length > 0 && (
+              <div className="flex select-none flex-wrap gap-2 pb-1">
+                {attachments.map((att) => {
+                  const name = att.split("/").pop() || att;
+                  const isImg = /\.(png|jpe?g|webp|gif|svg|bmp)$/i.test(att);
+                  const thumbSrc =
+                    attachmentThumbs[att] ?? `${previewOrigin}/${att}`;
+                  const removeAttachment = () => {
+                    setAttachments((prev) => prev.filter((a) => a !== att));
+                    setAttachmentThumbs((prev) => {
+                      const next = { ...prev };
+                      delete next[att];
+                      return next;
+                    });
+                  };
+                  if (isImg) {
+                    return (
+                      <div
+                        key={att}
+                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-hairline bg-inset"
+                        title={name}
+                      >
+                        <img
+                          src={thumbSrc}
+                          alt={name}
+                          className="h-full w-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={removeAttachment}
+                          aria-label={`Remove ${name}`}
+                          className="absolute right-0.5 top-0.5 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-ink/80 text-app opacity-90 hover:bg-danger hover:text-white"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <span
+                      key={att}
+                      className="inline-flex items-center gap-1 rounded-full border border-hairline bg-panel px-2.5 py-0.5 font-mono text-[11px] text-ink"
+                    >
+                      {name}
+                      <button
+                        type="button"
+                        onClick={removeAttachment}
+                        className="cursor-pointer text-ink-tertiary hover:text-danger"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
 
-          <div className="composer-elevation flex items-end gap-2 rounded-[20px] border border-hairline bg-composer px-3 py-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -553,47 +670,54 @@ export function ChatStage({
                 }
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach reference image"
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
-            >
-              <Paperclip className="h-4 w-4" />
-            </button>
             <textarea
+              ref={textareaRef}
               value={draftText}
               onChange={(e) => onDraftChange(e.target.value)}
               onKeyDown={(e) => void handleComposerKeyDown(e)}
               rows={1}
               placeholder={t(lang, "composerPlaceholder")}
-              className="max-h-40 min-h-[32px] flex-1 resize-none bg-transparent py-1 text-[14px] text-ink placeholder:text-ink-tertiary focus:outline-none"
+              className="composer-textarea min-h-[40px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-ink placeholder:text-ink-tertiary focus:outline-none focus-visible:outline-none"
             />
-            {runState.running && draftText.trim() && (
-              <button
-                type="button"
-                onClick={() => void handleSendOrQueue(true)}
-                className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-3 text-[12px] font-medium text-accent-text hover:bg-accent/25"
-              >
-                <Zap className="h-3.5 w-3.5" />
-                <span>Steer</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleSendOrQueue(false)}
-              disabled={!draftText.trim() && attachments.length === 0}
-              aria-label={runState.running ? t(lang, "queueSend") : t(lang, "send")}
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-app disabled:cursor-default disabled:opacity-25 hover:opacity-90"
-            >
-              <ArrowUp className="h-4 w-4" />
-            </button>
-          </div>
-          {runState.running && (
-            <div className="mt-1 px-2 text-[11px] text-ink-tertiary">
-              {t(lang, "steerHint")}
+            <div className="flex select-none items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach reference image"
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
+                {runState.running && (
+                  <span className="truncate text-[11px] text-ink-tertiary">
+                    {t(lang, "steerHint")}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {runState.running && draftText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendOrQueue(true)}
+                    className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-accent/40 bg-accent/15 px-3 text-[12px] font-medium text-accent-text hover:bg-accent/25"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>Steer</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSendOrQueue(false)}
+                  disabled={!draftText.trim() && attachments.length === 0}
+                  aria-label={runState.running ? t(lang, "queueSend") : t(lang, "send")}
+                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ink text-app disabled:cursor-default disabled:opacity-25 hover:opacity-90"
+                >
+                  <ArrowUp className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-          )}
+          </div>
         </div>
       </div>
     </div>

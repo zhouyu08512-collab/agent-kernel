@@ -15,6 +15,8 @@ use wry::WebViewBuilder;
 
 #[cfg(target_os = "macos")]
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+#[cfg(target_os = "macos")]
+use tray_icon::menu::Submenu;
 
 const CONTROL_PORT: u16 = 17420;
 const PREVIEW_PORT: u16 = 17421;
@@ -239,6 +241,56 @@ fn main() {
     #[cfg(target_os = "macos")]
     event_loop.set_activation_policy(ActivationPolicy::Regular);
 
+    #[cfg(target_os = "macos")]
+    let _app_menu = {
+        let app_submenu = Submenu::with_items(
+            "Agent Kernel Studio",
+            true,
+            &[
+                &PredefinedMenuItem::hide(None),
+                &PredefinedMenuItem::hide_others(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::quit(None),
+            ],
+        )
+        .ok();
+        let edit_submenu = Submenu::with_items(
+            "Edit",
+            true,
+            &[
+                &PredefinedMenuItem::undo(None),
+                &PredefinedMenuItem::redo(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::cut(None),
+                &PredefinedMenuItem::copy(None),
+                &PredefinedMenuItem::paste(None),
+                &PredefinedMenuItem::select_all(None),
+            ],
+        )
+        .ok();
+        let window_submenu = Submenu::with_items(
+            "Window",
+            true,
+            &[
+                &PredefinedMenuItem::minimize(None),
+                &PredefinedMenuItem::close_window(None),
+            ],
+        )
+        .ok();
+        let menu = Menu::new();
+        if let Some(ref sub) = app_submenu {
+            let _ = menu.append(sub);
+        }
+        if let Some(ref sub) = edit_submenu {
+            let _ = menu.append(sub);
+        }
+        if let Some(ref sub) = window_submenu {
+            let _ = menu.append(sub);
+        }
+        menu.init_for_nsapp();
+        menu
+    };
+
     let proxy = event_loop.create_proxy();
 
     let (lbl_toggle, lbl_preview, lbl_reload, lbl_quit, win_title, init_tip) = if is_zh {
@@ -377,6 +429,8 @@ fn main() {
 
     let child_on_exit = Arc::clone(&owned_child);
     event_loop.run(move |event, _, control_flow| {
+        #[cfg(target_os = "macos")]
+        let _ = &_app_menu;
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent {

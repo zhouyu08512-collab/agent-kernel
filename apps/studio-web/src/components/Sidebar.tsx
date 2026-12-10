@@ -113,7 +113,7 @@ export function Sidebar({
   return (
     <aside
       style={{ width }}
-      className="flex h-full min-h-0 shrink-0 flex-col bg-panel"
+      className="flex h-full min-h-0 shrink-0 select-none flex-col bg-panel"
     >
       {/* Top project switcher (clean 52px aligned header) */}
       <div className="flex h-[52px] shrink-0 items-center gap-1.5 border-b border-edge px-3">

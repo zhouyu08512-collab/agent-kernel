@@ -1,9 +1,21 @@
-import React, { useState } from "react";
-import { Columns2, ExternalLink, FileCode2, RefreshCw } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  Check,
+  ChevronLeft,
+  Columns2,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  RefreshCw,
+} from "lucide-react";
 import type { DiffFileEntry, WorkspaceFilesPayload } from "../lib/api";
-import { getBootConfig } from "../lib/api";
+import { getBootConfig, studioApi } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
+import { MarkdownView } from "./MarkdownView";
 
 export type RightTab = "preview" | "diff";
 
@@ -42,23 +54,95 @@ export function RightRail({
   const [compareRef, setCompareRef] = useState(false);
   const [selectedRefImage, setSelectedRefImage] = useState<string>("");
   const [previewNonce, setPreviewNonce] = useState(0);
+  const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
+  const [mdState, setMdState] = useState<{
+    path: string;
+    loading: boolean;
+    content: string;
+    error: string | null;
+  }>({ path: "", loading: false, content: "", error: null });
+  const [copiedRaw, setCopiedRaw] = useState(false);
+
   const [annotatingLine, setAnnotatingLine] = useState<{
     file: string;
     lineNum: number;
   } | null>(null);
   const [annotationDraft, setAnnotationDraft] = useState("");
 
-  const previewItems = [
-    ...(wsFiles?.preview_html_files ?? []),
-    ...(wsFiles?.upload_files ?? []),
-  ];
-  const uploadImages = (wsFiles?.upload_files ?? []).filter((f) =>
+  const htmlFiles = (wsFiles?.preview_html_files ?? []).filter(
+    (f) => f !== "apps/studio-web/dist/index.html",
+  );
+  const docFiles = wsFiles?.doc_files ?? [];
+  const uploadFiles = wsFiles?.upload_files ?? [];
+  const uploadImages = uploadFiles.filter((f) =>
     /\.(png|jpe?g|webp|gif|svg)$/i.test(f),
   );
   const activeRefImage = selectedRefImage || uploadImages[0] || "";
+
+  const isIndex = selectedPreviewFile === "";
+  const isMarkdown = /\.(md|markdown)$/i.test(selectedPreviewFile);
+  const isImage = /\.(png|jpe?g|webp|gif|svg)$/i.test(selectedPreviewFile);
+
   const previewUrl = `${previewOrigin}/${selectedPreviewFile ? selectedPreviewFile : ""}${
     previewNonce ? `?v=${previewNonce}` : ""
   }`;
+
+  useEffect(() => {
+    if (!isMarkdown || !selectedPreviewFile) {
+      return;
+    }
+    let cancelled = false;
+    setMdState({
+      path: selectedPreviewFile,
+      loading: true,
+      content: "",
+      error: null,
+    });
+    void studioApi
+      .readFile(selectedPreviewFile)
+      .then((res) => {
+        if (!cancelled) {
+          setMdState({
+            path: selectedPreviewFile,
+            loading: false,
+            content: res.content,
+            error: null,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMdState({
+            path: selectedPreviewFile,
+            loading: false,
+            content: "",
+            error: err instanceof Error ? err.message : t(lang, "docLoadError"),
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMarkdown, selectedPreviewFile, previewNonce, lang]);
+
+  const resolveAndSelectRelPath = (href: string) => {
+    const clean = href.split("#")[0];
+    if (!clean) return;
+    const baseDir = selectedPreviewFile.includes("/")
+      ? selectedPreviewFile.slice(0, selectedPreviewFile.lastIndexOf("/"))
+      : "";
+    const segments = `${baseDir}/${clean}`.split("/");
+    const resolved: string[] = [];
+    for (const seg of segments) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") resolved.pop();
+      else resolved.push(seg);
+    }
+    const candidate = resolved.join("/");
+    if (candidate) {
+      onSelectPreviewFile(candidate);
+    }
+  };
 
   const renderDiffLines = (file: DiffFileEntry) => {
     let curLine = 0;
@@ -92,6 +176,7 @@ export function RightRail({
       const isAnnotating =
         annotatingLine?.file === file.path &&
         annotatingLine?.lineNum === lineNumForClick;
+      const lineTag = "[" + "file:" + file.path + "#L" + String(lineNumForClick) + "]";
 
       return (
         <React.Fragment key={idx}>
@@ -115,7 +200,7 @@ export function RightRail({
           {isAnnotating && (
             <div className="border-y border-edge bg-panel p-2">
               <div className="mb-1 font-mono text-[11px] text-accent-text">
-                [file:{file.path}#L{lineNumForClick}]
+                {lineTag}
               </div>
               <div className="flex gap-1.5">
                 <input
@@ -130,7 +215,7 @@ export function RightRail({
                   onClick={() => {
                     if (!annotationDraft.trim()) return;
                     onAnnotateLineToComposer(
-                      `[file:${file.path}#L${lineNumForClick}] ${annotationDraft.trim()}`,
+                      `${lineTag} ${annotationDraft.trim()}`,
                       true,
                     );
                     setAnnotatingLine(null);
@@ -160,7 +245,7 @@ export function RightRail({
       className="flex h-full min-h-0 shrink-0 flex-col bg-panel"
     >
       {/* 52px Tablist header — Strictly 2 non-redundant tabs */}
-      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-edge px-3">
+      <div className="flex h-[52px] shrink-0 select-none items-center justify-between border-b border-edge px-3">
         <div role="tablist" aria-label="Workspace Rail" className="flex h-full gap-1">
           <button
             type="button"
@@ -208,20 +293,43 @@ export function RightRail({
           className="col-start-1 row-start-1 min-h-0"
         >
           <div className="flex h-full min-h-0 flex-col gap-2.5 p-3">
-            <div className="flex items-center gap-1.5">
+            {/* File Selector Bar */}
+            <div className="flex select-none items-center gap-1.5">
               <select
                 value={selectedPreviewFile}
                 onChange={(e) => onSelectPreviewFile(e.target.value)}
                 className="h-8 min-w-0 flex-1 cursor-pointer rounded-lg border border-hairline bg-composer px-2 font-mono text-[11.5px] text-ink"
               >
-                <option value="">{previewOrigin}/ (Index)</option>
-                {previewItems.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
+                <option value="">{t(lang, "backToIndex")}</option>
+                {htmlFiles.length > 0 && (
+                  <optgroup label={t(lang, "htmlPrototypes")}>
+                    {htmlFiles.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {docFiles.length > 0 && (
+                  <optgroup label={t(lang, "markdownDocs")}>
+                    {docFiles.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {uploadFiles.length > 0 && (
+                  <optgroup label={t(lang, "refImages")}>
+                    {uploadFiles.map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
-              {uploadImages.length > 0 && (
+              {!isIndex && !isMarkdown && !isImage && uploadImages.length > 0 && (
                 <button
                   type="button"
                   aria-pressed={compareRef}
@@ -247,45 +355,254 @@ export function RightRail({
               </a>
             </div>
 
-            <div
-              className={`min-h-0 flex-1 grid gap-2 ${
-                compareRef && activeRefImage ? "grid-rows-2" : "grid-rows-1"
-              }`}
-            >
-              {compareRef && activeRefImage && (
-                <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-hairline bg-composer">
-                  <div className="flex items-center justify-between border-b border-edge px-2.5 py-1 text-[11px] text-ink-secondary">
-                    <span className="truncate">{t(lang, "sideCompareTitle")}</span>
-                    {uploadImages.length > 1 && (
-                      <select
-                        value={activeRefImage}
-                        onChange={(e) => setSelectedRefImage(e.target.value)}
-                        className="rounded border border-hairline bg-inset px-1.5 py-0.5 font-mono text-[10.5px]"
-                      >
-                        {uploadImages.map((img) => (
-                          <option key={img} value={img}>
-                            {img.split("/").pop()}
-                          </option>
-                        ))}
-                      </select>
+            {/* Content Viewport: Index / Markdown Reader / Image / HTML Iframe */}
+            {isIndex ? (
+              <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-hairline bg-composer p-3.5">
+                {htmlFiles.length === 0 &&
+                docFiles.length === 0 &&
+                uploadFiles.length === 0 ? (
+                  <div className="flex h-full min-h-[220px] items-center justify-center p-4 text-center text-[13px] text-ink-tertiary">
+                    {t(lang, "emptyPreviewIndex")}
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {htmlFiles.length > 0 && (
+                      <section>
+                        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-tertiary">
+                          <Globe className="h-3.5 w-3.5" />
+                          <span>{t(lang, "htmlPrototypes")}</span>
+                          <span className="font-mono opacity-75">({htmlFiles.length})</span>
+                        </div>
+                        <div className="space-y-1">
+                          {htmlFiles.map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => onSelectPreviewFile(f)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-edge bg-app px-2.5 py-2 text-left font-mono text-[12px] text-ink transition-colors hover:border-hairline hover:bg-inset"
+                            >
+                              <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              <span className="min-w-0 flex-1 truncate">{f}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {docFiles.length > 0 && (
+                      <section>
+                        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-tertiary">
+                          <FileText className="h-3.5 w-3.5" />
+                          <span>{t(lang, "markdownDocs")}</span>
+                          <span className="font-mono opacity-75">({docFiles.length})</span>
+                        </div>
+                        <div className="space-y-1">
+                          {docFiles.map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => onSelectPreviewFile(f)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-edge bg-app px-2.5 py-2 text-left font-mono text-[12px] text-ink transition-colors hover:border-hairline hover:bg-inset"
+                            >
+                              <FileText className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                              <span className="min-w-0 flex-1 truncate">{f}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {uploadFiles.length > 0 && (
+                      <section>
+                        <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-tertiary">
+                          <ImageIcon className="h-3.5 w-3.5" />
+                          <span>{t(lang, "refImages")}</span>
+                          <span className="font-mono opacity-75">({uploadFiles.length})</span>
+                        </div>
+                        <div className="space-y-1">
+                          {uploadFiles.map((f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => onSelectPreviewFile(f)}
+                              className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-edge bg-app px-2.5 py-2 text-left font-mono text-[12px] text-ink transition-colors hover:border-hairline hover:bg-inset"
+                            >
+                              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                              <span className="min-w-0 flex-1 truncate">{f}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
                     )}
                   </div>
+                )}
+              </div>
+            ) : isMarkdown ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-hairline bg-composer">
+                {/* Antigravity-style Document Viewer Header */}
+                <div className="flex select-none items-center justify-between gap-2 border-b border-edge bg-panel/80 px-3 py-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onSelectPreviewFile("")}
+                      title={t(lang, "backToIndex")}
+                      className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary hover:bg-raised-hover hover:text-ink"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span
+                      title={selectedPreviewFile}
+                      className="truncate font-mono text-[11.5px] font-medium text-ink"
+                    >
+                      {selectedPreviewFile}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <div
+                      role="group"
+                      aria-label="Document View Mode"
+                      className="inline-flex rounded-lg border border-hairline bg-inset p-0.5 text-[11px]"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={viewMode === "preview"}
+                        onClick={() => setViewMode("preview")}
+                        className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
+                          viewMode === "preview"
+                            ? "bg-composer font-semibold text-ink shadow-xs"
+                            : "text-ink-secondary hover:text-ink"
+                        }`}
+                      >
+                        {t(lang, "previewMode")}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={viewMode === "raw"}
+                        onClick={() => setViewMode("raw")}
+                        className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
+                          viewMode === "raw"
+                            ? "bg-composer font-semibold text-ink shadow-xs"
+                            : "text-ink-secondary hover:text-ink"
+                        }`}
+                      >
+                        {t(lang, "rawMode")}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(mdState.content);
+                        setCopiedRaw(true);
+                        setTimeout(() => setCopiedRaw(false), 1500);
+                      }}
+                      title={t(lang, "copyRaw")}
+                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border border-hairline bg-composer text-ink-secondary hover:text-ink"
+                    >
+                      {copiedRaw ? (
+                        <Check className="h-3 w-3 text-success" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Markdown Document Body */}
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {mdState.loading ? (
+                    <div className="p-6 text-[13px] text-ink-tertiary">
+                      {t(lang, "docLoading")}
+                    </div>
+                  ) : mdState.error ? (
+                    <div className="m-4 rounded-xl border border-danger/30 bg-danger/10 p-3.5 text-[12.5px] text-danger">
+                      {t(lang, "docLoadError")}: {mdState.error}
+                    </div>
+                  ) : viewMode === "preview" ? (
+                    <div className="px-5 py-4">
+                      <MarkdownView
+                        content={mdState.content}
+                        onNavigateRelPath={resolveAndSelectRelPath}
+                      />
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto bg-inset p-3 font-mono text-[12px] leading-6 text-ink">
+                      {mdState.content.split("\n").map((rawLine, idx) => (
+                        <div key={idx} className="flex gap-3">
+                          <span className="w-8 shrink-0 select-none text-right tabular-nums text-ink-tertiary">
+                            {idx + 1}
+                          </span>
+                          <span className="whitespace-pre">{rawLine}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : isImage ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-hairline bg-composer">
+                <div className="flex select-none items-center gap-2 border-b border-edge bg-panel/80 px-3 py-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectPreviewFile("")}
+                    title={t(lang, "backToIndex")}
+                    className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary hover:bg-raised-hover hover:text-ink"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="truncate font-mono text-[11.5px] text-ink">
+                    {selectedPreviewFile}
+                  </span>
+                </div>
+                <div className="flex min-h-0 flex-1 items-center justify-center bg-inset p-4">
                   <img
-                    src={`${previewOrigin}/${activeRefImage}`}
-                    alt="Reference design"
-                    className="min-h-0 flex-1 w-full bg-inset object-contain"
+                    src={previewUrl}
+                    alt={selectedPreviewFile}
+                    className="max-h-full max-w-full rounded-lg border border-hairline object-contain shadow-sm"
                   />
                 </div>
-              )}
-
-              <iframe
-                title="Isolated Preview (17421)"
-                src={previewUrl}
-                className={`h-full min-h-[260px] w-full rounded-xl border border-hairline bg-white ${
-                  isDragging ? "pointer-events-none" : ""
+              </div>
+            ) : (
+              <div
+                className={`min-h-0 flex-1 grid gap-2 ${
+                  compareRef && activeRefImage ? "grid-rows-2" : "grid-rows-1"
                 }`}
-              />
-            </div>
+              >
+                {compareRef && activeRefImage && (
+                  <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-hairline bg-composer">
+                    <div className="flex items-center justify-between border-b border-edge px-2.5 py-1 text-[11px] text-ink-secondary">
+                      <span className="truncate">{t(lang, "sideCompareTitle")}</span>
+                      {uploadImages.length > 1 && (
+                        <select
+                          value={activeRefImage}
+                          onChange={(e) => setSelectedRefImage(e.target.value)}
+                          className="rounded border border-hairline bg-inset px-1.5 py-0.5 font-mono text-[10.5px]"
+                        >
+                          {uploadImages.map((img) => (
+                            <option key={img} value={img}>
+                              {img.split("/").pop()}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <img
+                      src={`${previewOrigin}/${activeRefImage}`}
+                      alt="Reference design"
+                      className="min-h-0 flex-1 w-full bg-inset object-contain"
+                    />
+                  </div>
+                )}
+
+                <iframe
+                  title="Isolated Preview (17421)"
+                  src={previewUrl}
+                  className={`h-full min-h-[260px] w-full rounded-xl border border-hairline bg-white ${
+                    isDragging ? "pointer-events-none" : ""
+                  }`}
+                />
+              </div>
+            )}
           </div>
         </div>
 
