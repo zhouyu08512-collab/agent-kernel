@@ -21,7 +21,8 @@ use agent_kernel::effect_broker::{
 use agent_kernel::fact_bus::{FactBus, FactEvent};
 use agent_kernel::git_workspace::GitWorkspaceManager;
 use agent_kernel::live_ui::{
-    build_round_digest, run_watch, start_dual_port_servers, LiveEventWriter, LiveSubtaskState,
+    build_round_digest, is_zh_locale, run_watch, send_os_notification, start_dual_port_servers,
+    LiveEventWriter, LiveSubtaskState,
 };
 use agent_kernel::quota::{QuotaLedger, SlotClass, SlotSnapshot};
 use agent_kernel::quota_sync::sync_live_quotas_for_slots;
@@ -31,7 +32,8 @@ use agent_kernel::router::{
 use agent_kernel::scaffold::{export_markdown_reports, scaffold_project};
 use agent_kernel::scheduler::SwarmScheduler;
 use agent_kernel::setup::{
-    detect_default_test_cmd, resolve_runtime_assets, resolve_slot_adapter_paths, run_setup,
+    detect_default_test_cmd, register_project, resolve_runtime_assets, resolve_slot_adapter_paths,
+    run_setup,
 };
 use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
@@ -192,9 +194,9 @@ enum Commands {
     Ui {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 17420)]
         control_port: u16,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 17421)]
         preview_port: u16,
         #[arg(long)]
         preview_ref: Option<String>,
@@ -434,6 +436,7 @@ async fn main() -> anyhow::Result<()> {
             preview_port,
             preview_ref,
         } => {
+            register_project(&repo);
             let db_url = format!(
                 "sqlite://{}",
                 repo.join(".agent-kernel/kernel.db").display()
@@ -453,6 +456,7 @@ async fn main() -> anyhow::Result<()> {
                 "Control Token (same-origin writes) : {}",
                 handle.control_token
             );
+            println!("Tip: Open in browser (PWA installable) or launch `agent-kernel-hud` tray companion.");
             println!("Press Ctrl+C to stop.");
             tokio::signal::ctrl_c().await?;
             handle.shutdown();
@@ -1234,6 +1238,7 @@ async fn run_live_multi_platform(
         "repo path does not exist: {}",
         repo.display()
     );
+    register_project(&repo);
     let assets = resolve_runtime_assets(explicit_config.as_deref(), &repo)?;
     let test_cmd = explicit_test_cmd
         .or_else(|| detect_default_test_cmd(&repo))
@@ -1736,9 +1741,43 @@ async fn run_live_multi_platform(
     );
 
     print_quota_summary(&snaps);
+    notify_run_outcome(
+        "run-live",
+        &task_id,
+        gate.passed,
+        parsed_review.score,
+        &format!("{:?}", parsed_review.verdict),
+        &delivery_branch,
+    );
     anyhow::ensure!(gate.passed, "release gate failed: {:?}", gate.reasons);
 
     Ok(())
+}
+
+fn notify_run_outcome(
+    mode: &str,
+    task_id: &str,
+    passed: bool,
+    score: f64,
+    verdict: &str,
+    delivery_branch: &str,
+) {
+    println!(
+        "    - Mission Control : http://127.0.0.1:17420/ (run `agent-kernel ui` or `agent-kernel-hud`)"
+    );
+    let zh = is_zh_locale();
+    let title = match (zh, passed) {
+        (true, true) => format!("agent-kernel {mode} 通过 ({task_id})"),
+        (true, false) => format!("agent-kernel {mode} 需要人工处理 ({task_id})"),
+        (false, true) => format!("agent-kernel {mode} PASS ({task_id})"),
+        (false, false) => format!("agent-kernel {mode} ATTENTION ({task_id})"),
+    };
+    let body = if zh {
+        format!("评分={score:.2} · 裁决={verdict} · 分支={delivery_branch}")
+    } else {
+        format!("score={score:.2} verdict={verdict} branch={delivery_branch}")
+    };
+    send_os_notification(&title, &body);
 }
 
 fn parse_slice_arg(idx: usize, raw: &str) -> (String, String) {
@@ -1834,6 +1873,9 @@ fn print_quota_summary(snapshots: &[SlotSnapshot]) {
 
 async fn run_doctor(repo: &Path, explicit_config: Option<&Path>, fix: bool) -> anyhow::Result<()> {
     println!("=== agent-kernel doctor ({}) ===", repo.display());
+    if repo.is_dir() {
+        register_project(repo);
+    }
     detect_environment().await;
 
     let ak_dir = repo.join(".agent-kernel");
@@ -1924,6 +1966,7 @@ async fn run_swarm_live(
         "repo path does not exist: {}",
         repo.display()
     );
+    register_project(&repo);
     let assets = resolve_runtime_assets(explicit_config.as_deref(), &repo)?;
     let test_cmd = explicit_test_cmd
         .or_else(|| detect_default_test_cmd(&repo))
@@ -2588,6 +2631,14 @@ async fn run_swarm_live(
     );
 
     print_quota_summary(&snaps);
+    notify_run_outcome(
+        "run-swarm",
+        &task_id,
+        gate.passed,
+        parsed_review.score,
+        &format!("{:?}", parsed_review.verdict),
+        &delivery_branch,
+    );
     anyhow::ensure!(gate.passed, "release gate failed: {:?}", gate.reasons);
 
     Ok(())

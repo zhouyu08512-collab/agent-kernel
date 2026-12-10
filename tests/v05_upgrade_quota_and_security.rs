@@ -7,6 +7,7 @@ use agent_kernel::quota_sync::{
     LiveQuotaTruth,
 };
 use agent_kernel::router::{CapabilityRouter, RoutingRequest};
+use agent_kernel::setup::{list_registered_projects_in, register_project_in, run_setup};
 use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
 use agent_kernel::telemetry::{
@@ -403,7 +404,85 @@ async fn dual_port_ui_and_preview_enforces_cross_origin_and_token_isolation() {
     assert_eq!(ok_status, 200);
     assert!(ok_resp.contains("\"accepted\":true"));
 
+    // 5. PWA manifest, SVG icon, and lightweight /api/summary for HUD tray & narrow panels.
+    let (man_status, man_resp) = send_raw_http(
+        handle.control_port,
+        "GET /manifest.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(man_status, 200);
+    assert!(man_resp.contains("\"AgentKernel\""));
+
+    let (svg_status, svg_resp) = send_raw_http(
+        handle.control_port,
+        "GET /icon.svg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(svg_status, 200);
+    assert!(svg_resp.contains("<svg"));
+
+    let (sum_status, sum_resp) = send_raw_http(
+        handle.control_port,
+        "GET /api/summary HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(sum_status, 200);
+    assert!(sum_resp.contains("\"stage\":\"idle\""));
+    assert!(sum_resp.contains("\"min_headroom_pct\""));
+
+    // 6. Bilingual Mission Control & Isolated Preview index pages.
+    let (ui_status, ui_resp) = send_raw_http(
+        handle.control_port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(ui_status, 200);
+    assert!(ui_resp.contains("toggleLang"));
+    assert!(ui_resp.contains("Mission Control"));
+    assert!(ui_resp.contains("任务控制台"));
+
+    let (prev_root_status, prev_root_resp) = send_raw_http(
+        handle.preview_port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(prev_root_status, 200);
+    assert!(prev_root_resp.contains("Isolated Artifact Preview"));
+    assert!(prev_root_resp.contains("隔离产物只读预览"));
+
     handle.shutdown();
+}
+
+#[test]
+fn run_setup_extracts_universal_skill_and_project_registry_tracks_repos() {
+    let tmp = tempdir().unwrap();
+    let custom_home = tmp.path().join("ak-home");
+    let report = run_setup(Some(custom_home.clone()), true).unwrap();
+    let skill_path = report
+        .home_dir
+        .join("skills")
+        .join("agent-kernel")
+        .join("SKILL.md");
+    assert!(
+        skill_path.is_file(),
+        "run_setup must install universal SKILL.md"
+    );
+    let skill_text = std::fs::read_to_string(&skill_path).unwrap();
+    assert!(skill_text.contains("Mission Control"));
+    assert!(skill_text.contains("任务控制台"));
+
+    let proj_a = tmp.path().join("proj-a");
+    let proj_b = tmp.path().join("proj-b");
+    std::fs::create_dir_all(&proj_a).unwrap();
+    std::fs::create_dir_all(&proj_b).unwrap();
+
+    register_project_in(&custom_home, &proj_a);
+    register_project_in(&custom_home, &proj_b);
+    register_project_in(&custom_home, &proj_a);
+    let listed = list_registered_projects_in(&custom_home);
+    assert_eq!(listed.len(), 2);
+    assert!(listed[0].ends_with("proj-a"));
+    assert!(listed[1].ends_with("proj-b"));
 }
 
 #[test]

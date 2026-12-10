@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::domain::{KernelError, Result};
 use crate::quota::ProviderSlot;
+
+const EMBEDDED_SKILL_MD: &str = include_str!("../skills/agent-kernel/SKILL.md");
 
 const EMBEDDED_ADAPTERS: &[(&str, &str, bool)] = &[
     (
@@ -71,7 +75,9 @@ pub struct ResolvedAssets {
     pub adapters_dir: PathBuf,
 }
 
-/// Returns the portable user config home (`$AGENT_KERNEL_HOME` or `$HOME/.config/agent-kernel`).
+/// Returns the portable user config home:
+/// `$AGENT_KERNEL_HOME`, `$HOME/.config/agent-kernel`, `%APPDATA%/agent-kernel`,
+/// or `%USERPROFILE%/.config/agent-kernel`.
 pub fn default_kernel_home() -> PathBuf {
     if let Ok(custom) = std::env::var("AGENT_KERNEL_HOME") {
         let trimmed = custom.trim();
@@ -85,14 +91,50 @@ pub fn default_kernel_home() -> PathBuf {
             return PathBuf::from(trimmed).join(".config").join("agent-kernel");
         }
     }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("agent-kernel");
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join(".config").join("agent-kernel");
+        }
+    }
     PathBuf::from(".agent-kernel-home")
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    for var in ["HOME", "USERPROFILE"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
 }
 
 fn which_in_path(bin_name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path_var).any(|dir| dir.join(bin_name).is_file())
+    std::env::split_paths(&path_var).any(|dir| {
+        if dir.join(bin_name).is_file() {
+            return true;
+        }
+        if cfg!(windows) {
+            for ext in ["exe", "cmd", "bat"] {
+                if dir.join(format!("{bin_name}.{ext}")).is_file() {
+                    return true;
+                }
+            }
+        }
+        false
+    })
 }
 
 fn detect_codex_available() -> bool {
@@ -340,13 +382,17 @@ soft_window_max_tokens = 2000000
 /// Extracts portable adapters, policies, and auto-detected `providers.toml`
 /// into `$AGENT_KERNEL_HOME` (or `~/.config/agent-kernel`).
 pub fn run_setup(target_dir: Option<PathBuf>, force: bool) -> Result<SetupReport> {
+    let custom_target = target_dir.is_some();
     let home_dir = target_dir.unwrap_or_else(default_kernel_home);
     let adapters_dir = home_dir.join("adapters");
     let policies_dir = home_dir.join("policies");
+    let skill_dir = home_dir.join("skills").join("agent-kernel");
     std::fs::create_dir_all(&adapters_dir)
         .map_err(|e| KernelError::StoreError(format!("mkdir {}: {e}", adapters_dir.display())))?;
     std::fs::create_dir_all(&policies_dir)
         .map_err(|e| KernelError::StoreError(format!("mkdir {}: {e}", policies_dir.display())))?;
+    std::fs::create_dir_all(&skill_dir)
+        .map_err(|e| KernelError::StoreError(format!("mkdir {}: {e}", skill_dir.display())))?;
 
     let mut written_files = Vec::new();
     for (name, content, executable) in EMBEDDED_ADAPTERS {
@@ -359,6 +405,22 @@ pub fn run_setup(target_dir: Option<PathBuf>, force: bool) -> Result<SetupReport
         let p = policies_dir.join(name);
         if write_asset(&p, content, false, force)? {
             written_files.push(p);
+        }
+    }
+    let skill_path = skill_dir.join("SKILL.md");
+    if write_asset(&skill_path, EMBEDDED_SKILL_MD, false, force)? {
+        written_files.push(skill_path);
+    }
+
+    if !custom_target {
+        if let Some(home) = user_home_dir() {
+            let agents_skill_dir = home.join(".agents").join("skills").join("agent-kernel");
+            if std::fs::create_dir_all(&agents_skill_dir).is_ok() {
+                let global_skill = agents_skill_dir.join("SKILL.md");
+                if let Ok(true) = write_asset(&global_skill, EMBEDDED_SKILL_MD, false, force) {
+                    written_files.push(global_skill);
+                }
+            }
         }
     }
 
@@ -509,4 +571,56 @@ pub fn detect_default_test_cmd(repo_path: &Path) -> Option<String> {
     } else {
         None
     }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ProjectRegistry {
+    projects: Vec<String>,
+}
+
+/// Registers a repository path in `<kernel_home>/projects.json` (most-recent first)
+/// and returns the deduplicated list of registered project paths.
+pub fn register_project(repo_path: &Path) -> Vec<String> {
+    register_project_in(&default_kernel_home(), repo_path)
+}
+
+/// Lists known registered repositories that still exist on disk.
+pub fn list_registered_projects() -> Vec<String> {
+    list_registered_projects_in(&default_kernel_home())
+}
+
+pub fn register_project_in(home_dir: &Path, repo_path: &Path) -> Vec<String> {
+    let canonical = repo_path
+        .canonicalize()
+        .unwrap_or_else(|_| repo_path.to_path_buf())
+        .display()
+        .to_string();
+    let mut projects = list_registered_projects_in(home_dir);
+    projects.retain(|p| p != &canonical);
+    projects.insert(0, canonical);
+    projects.truncate(20);
+
+    let _ = std::fs::create_dir_all(home_dir);
+    let registry_path = home_dir.join("projects.json");
+    if let Ok(json) = serde_json::to_string_pretty(&ProjectRegistry {
+        projects: projects.clone(),
+    }) {
+        let _ = std::fs::write(registry_path, json);
+    }
+    projects
+}
+
+pub fn list_registered_projects_in(home_dir: &Path) -> Vec<String> {
+    let registry_path = home_dir.join("projects.json");
+    let Ok(raw) = std::fs::read_to_string(registry_path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<ProjectRegistry>(&raw) else {
+        return Vec::new();
+    };
+    parsed
+        .projects
+        .into_iter()
+        .filter(|p| Path::new(p).is_dir())
+        .collect()
 }

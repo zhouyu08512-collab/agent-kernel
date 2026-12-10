@@ -37,14 +37,14 @@
   3. **一键上传与社区进化流水线**：提供 `agent-kernel bundle-report`（聚合成单个 `< 20 KB` 审阅包供直接上传 Issue）与 `agent-kernel evolve analyze`（从本地或社区 `flight-report` Issue 聚类 Top 瓶颈 → 用 `agent-kernel` 自己写 Red 回归测试 + 修补 → 全量历史回归 + 基准测试防退化门禁通过后方可生成 PR）。
 
 ### REQ-009：实时过程透明化与双向协同控制台
-- **状态**：`Done`（v0.5a 已落地 `live_ui.rs` + `watch` + 双端口隔离 `ui` + `control`）
+- **状态**：`Done`（v0.5a 落地 `live_ui.rs` + `watch` + 双端口隔离 `ui` + `control`；v0.5b 升级为固定 `17420`/`17421` 端口可视化控制台、PWA、多项目切换与原生系统通知）
 - **背景与痛点**：长耗时多 Agent 任务期间，外层宿主的折叠视图只显示 `Working`，用户无法判断是否卡死、各切片正在改哪些文件、以及中途是否跑偏。
 - **详细要求**：
-  1. **统一实时语义事件流**：所有关键阶段（`DAGSpawned`、`SubtaskStarted`、`ProgressNote`、`FilesTouched`、`TokenHeartbeat`、`CombinerResult`、`VerifierResult`、`SemanticReviewVerdict`、`RepairRoundStarted`）实时写入 `<repo>/.agent-kernel/live/<task_id>.events.jsonl`（同时维护最新状态快照 `live/current.json`）。
+  1. **统一实时语义事件流**：所有关键阶段（`DAGSpawned`、`SubtaskStarted`、`ProgressNote`、`FilesTouched`、`TokenHeartbeat`、`CombinerResult`、`VerifierResult`、`SemanticReviewVerdict`、`RepairRoundStarted`）实时写入 `<repo>/.agent-kernel/live/events.jsonl`（同时维护最新状态快照 `live/current.json`）。
   2. **双形态实时监控与协同**：
      - 终端实时看板：`agent-kernel watch [--repo ...] [--task ...]`；
-     - 零外网依赖内嵌本地 Web 控制台：`agent-kernel ui`（自动打开/绑定 `127.0.0.1` 随机端口），实时展示 DAG 泳道、每个 Agent 的当前动作与涉及文件、真实 5h/Weekly 额度水位、跨轮审查分数趋势与心跳倒计时。
-  3. **双向人机协同控制**：支持在不杀停整个系统或干净收口的前提下 **暂停任务（`pause`）**、**向运行中/下一轮注入人工纠偏（`inject-note`）**，或对已过硬测试但仍有低风险建议项的候选执行 **见好就收（`accept-current` 生成 `ak/<task_id>`）**。
+     - 零外网依赖内嵌本地 Web 控制台：`agent-kernel ui`（默认固定 `http://127.0.0.1:17420/` 控制端与 `http://127.0.0.1:17421/` 严格 CSP 隔离预览端），窄屏（380px+）与桌面 PWA 自适应，实时展示 DAG 子任务泳道、5h/Weekly 彩色水位条、Round Digest 可预览文件直链与事件时间线。
+  3. **双向人机协同控制**：支持在不杀停整个系统或干净收口的前提下 **暂停任务（`pause`）**、**恢复（`resume`）**、**向运行中/下一轮注入人工纠偏（`inject-note`）**，或对已过硬测试但仍有低风险建议项的候选执行 **见好就收（`accept-current` 生成 `ak/<task_id>`）**，支持多项目一键切换与任务完成/阻断原生系统弹窗通知。
 
 ### REQ-010：无感平滑升级协议（Zero-Disruption Upgrade）
 - **状态**：`Done`（v0.5a 已落地 Expand-Only 003 迁移 + 升级前自动 `.bak-v04-*` 备份 + `sync_slot_config` 热同步）
@@ -128,5 +128,23 @@
   2. **Lock 1（视觉与布局锁，预算 `< 8%`）**：凡涉及 UI / 前端 / 可视化产物，优先以低成本并发出 A/B 极简视觉骨架真机截图，并与参考图并排对照展示；支持 2~3 次短评快速微迭代校对（`CalibrationDelta`），锁定布局比例、配色与控件密度后生成不可变 **`VisualLock`**。未签收 `VisualLock` 前，内核物理拒绝进入大规模并发编码。
   3. **Lock 2（最小真运行切片锁，预算 `< 25%`）**：优先交付第 1 条真实端到端可运行垂直切片（真实加载样本素材、真实交互、真实自动化测试），向人类展示可交互真机预览与功能清单；人类确认骨架无误后生成 **`SkeletonLock`**。
   4. **Lock 3（全量并发交付与不可退化棘轮）**：仅在 `L0 + L1 + L2` 全锁定后才全面释放无上限多 Agent 并行扩展功能，并施加三道刚性棘轮：**Visual Regression**（每次改动后截图对照已批 `VisualLock` 防止被改丑或堆砌回流）、**Anti-Mock Gate**（拦截假占位图/假播放/空存根）、**P0/P1/P2 边际收敛刹车**。
+
+### REQ-023：跨平台通用 Skill、独立系统托盘 HUD 伴侣与三平台 CI/发布（macOS / Linux / Windows）
+- **状态**：`Done`（v0.5b 已落地）
+- **背景与痛点**：不同编码 Agent 客户端（Codex、Antigravity、Claude Code）侧边栏无法直接互相注入共享 UI，且无头 Linux 服务器环境不能引入桌面 GUI 编译依赖。
+- **详细要求**：
+  1. **三端合一跨平台交互层（Core 无 GUI 依赖）**：
+     - 任何 Agent 客户端通用引导：`agent-kernel setup` 自动释放 [skills/agent-kernel/SKILL.md](../skills/agent-kernel/SKILL.md) 至 `~/.config/agent-kernel/skills/agent-kernel/SKILL.md` 及 `~/.agents/skills/agent-kernel/SKILL.md`；
+     - 浏览器/IDE Simple Browser/PWA 通用面板：固定 `17420`/`17421` 端口 + `/manifest.json` + `/icon.svg` + `/api/summary` + 多仓库注册切换（`projects.json`）；
+     - 兼容 Windows（`%APPDATA%` / `%USERPROFILE%`、`.exe`/`.cmd`/`.bat`）、Linux（`notify-send` / AppIndicator）、macOS（`osascript` / Menu Bar）。
+  2. **独立可选托盘伴侣 crate（`apps/hud`）**：与核心 `Cargo.toml` 解耦，基于 `tao + wry + tray-icon` 提供菜单栏/系统托盘常驻、`460×740` 原生 `WebView` 悬浮控制窗、隔离预览直达与 `/api/summary` 3 秒轮询状态提示。
+  3. **三平台 GitHub Actions CI & Tag Release**：自动覆盖 `ubuntu-latest`、`macos-latest`、`windows-latest` 的格式化、Clippy、测试与打包发布。
+
+### REQ-024：全链路中英双语支持（Mission Control / 预览页 / 托盘 HUD / Skill / 系统通知 / GitHub 文档）
+- **状态**：`Done`（v0.5b 已落地）
+- **详细要求**：
+  1. **Mission Control Web UI**：基于 `localStorage` 与 `navigator.language` 自动识别默认语言，顶部提供一键无刷新 `中文 / EN` 切换按钮；覆盖全部标题、控制按钮、占位提示、额度标签与 Toast 反馈，并修复预览直链路径（`/{rel_path}`）。
+  2. **隔离只读预览页 & 系统通知 & HUD 托盘**：预览根页采用中英双语标题与空状态说明；`is_zh_locale()` / `detect_zh_locale()` 遵循 `AGENT_KERNEL_LANG=zh|en`、Unix Locale 与 macOS `AppleLocale`，自动呈现中文或英文托盘菜单与桌面通知。
+  3. **开源仓库与 Skill 文档双语完备**：提供英文主 [README.md](../README.md) 与中文 [README.zh-CN.md](../README.zh-CN.md) 互链切换，以及中英双语通用 [SKILL.md](../skills/agent-kernel/SKILL.md)。
 
 

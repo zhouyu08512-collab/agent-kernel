@@ -1,57 +1,67 @@
-# `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.5a)
+**English** | [简体中文](./README.zh-CN.md)
 
-> 完整技术架构分析、设计渊源、三端权限分工、双层 `.md` 规范与演进路线图请见：[ARCHITECTURE.md](./ARCHITECTURE.md)。
+# `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.5b)
+
+> Full architecture specification, design rationale, privilege boundaries, dual-layer `.md` standards, and evolution roadmap: [ARCHITECTURE.md](./ARCHITECTURE.md).
 >
-> 持续需求台账与历史 Bug/改进防复发记录请见：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) 与 [docs/BUGLOG.md](./docs/BUGLOG.md)。
+> Living requirements ledger and bug/postmortem tracker: [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) & [docs/BUGLOG.md](./docs/BUGLOG.md).
 
-## 开源与商业授权协议（License）
+## Licensing
 
-- **个人 / 学术 / 非商业使用完全免费**：本项目源码基于 **[PolyForm Noncommercial License 1.0.0](./LICENSE)** 开放（个人学习、科研、教学与非商业开源项目可免费拉取、修改和自托管使用）。
-- **商业项目需提前获取授权**：任何盈利性公司/团队内部研发、外包交付、商业产品或收费 SaaS/托管服务，在使用前必须先获得版权方的书面商业授权，详见 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md)。
-
----
-
-`agent-kernel` 是一个用 Rust 编写的极薄 Agent 运行时微内核：把**无上限并行探索与多平台算力**完全还给外部 Agent 与模型，把**租约 Fencing、需求/基线级联失效、组合树独立验收与防作弊门禁、Git CAS 合入、物理隔离幂等外部事务、多账号额度路由与防雪崩熔断、以及云端大脑/本地机械手桥接**锁死在强类型内核与事务存储里。
-
-## 核心能力总览（v0.1 → v0.5a）
-
-1. **零上限并发 DAG 调度与真实多会话联动（`src/scheduler.rs`, `src/swarm_runner.rs`, `src/fact_bus.rs`）**
-   - `agent-kernel run-swarm` 将 `SwarmScheduler::run_dag` 直接接到真实多平台 CLI 槽位上：依赖就绪子任务不设并发上限，同时拉起多个 Antigravity / Codex / Gemini 会话并行执行，并通过 `FactBus` 实时抢占剪枝。
-   - 外置 JSONL Adapter 协议（`adapters/`）与独立会话进程组（`setsid` + `killpg` + `ESRCH` 校验 + 可配 `>=180s` Watchdog），严格剥离生产密钥与跨账号凭证（`env_clear()`）。
-
-2. **开箱即用的便携初始化（`src/setup.rs`）**
-   - `agent-kernel setup` 自动探测本机 `codex`、`agy`、`gemini` 与 `GEMINI_API_KEY`，并将默认适配器、角色策略与 `providers.toml` 释放到 `~/.config/agent-kernel/`（或 `$AGENT_KERNEL_HOME`），无需依赖源码目录即可对**任意现有项目或新项目**执行。
-
-3. **原子业务协议、组合树验收与防作弊门禁（`src/domain.rs`, `src/git_workspace.rs`, `src/verifier.rs`）**
-   - `lease_epoch` Fencing、`spec_rev` / `base_sha` 级联失效、多切片候选合入统一组合树后运行 `anti-gaming-diff-gate`（拦截越界修改、修改旧测试和新增跳过标签）、真实测试命令以及异构 `SemanticReview`，最后产出交付分支 `ak/<task_id>` 或执行 `fast_forward_cas`。
-
-4. **多平台额度路由与三端权限分工（`src/quota.rs`, `src/router.rs`, `src/cloud_bridge.rs`）**
-   - `QuotaLedger`（SQLite WAL `BEGIN IMMEDIATE` / PG `FOR UPDATE` + 心跳续租 + 低水位 P0 预留）、`CapabilityRouter`（`HardFilter` + `CacheAffinity` + `SameVendorPenalty`）、`max_handoffs` 熔断、`<=20s` 短限流原地等待、清理 `index.lock` 后写入独立 `refs/agent-kernel/wip/...` 的安全 `DirtyWip`。
-
-5. **双层 `.md` 规范与数据库真值（`src/scaffold.rs`, `policies/`）**
-   - `agent-kernel init-project` 在目标项目生成 4 份极简静态文件（`AGENTS.md`、`docs/repository-map.md`、`contracts/`、`.agent-kernel/roles/`）；运行态全部进数据库，`HANDOFF.md` 与 `AUDIT_REPORT.md` 自动从数据库真值导出。
+- **Free for Personal / Academic / Noncommercial Use**: Source code is licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (free for individual study, academic research, teaching, and noncommercial self-hosted use).
+- **Commercial Use Requires Prior Authorization**: Any commercial product, for-profit team/company engineering workflow, client delivery, or paid SaaS/hosted service requires a separate written commercial license — see [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md).
 
 ---
 
-## 快速安装与上手（从 GitHub 拉取后 3 步使用）
+`agent-kernel` is a razor-thin Rust orchestration microkernel built for AI coding agents: it leaves **unbounded parallel exploration and multi-provider compute** to external agents (Codex, Antigravity, Claude Code, Gemini CLI), while locking **lease fencing, spec/baseline cascading invalidation, combined-tree independent verification & anti-gaming gates, Git CAS landing, idempotent external effects, cross-provider quota routing with cascade-drain circuit breakers, and cloud-brain/local-hands bridging** inside a strongly typed kernel and transactional store.
+
+## Core Capabilities (v0.1 → v0.5b)
+
+1. **Zero-Ceiling Parallel DAG Scheduler & Live Multi-Session Dispatch (`src/scheduler.rs`, `src/swarm_runner.rs`, `src/fact_bus.rs`)**
+   - `agent-kernel run-swarm` wires `SwarmScheduler::run_dag` directly to real provider CLI slots with no cap on ready concurrent workers, preempting/pruning stale branches in real time via `FactBus`.
+   - External JSONL adapter wrappers (`adapters/`) with isolated process groups (`setsid` + `killpg` + `ESRCH` verification + configurable `>=180s` watchdog) and strict environment credential scrubbing (`env_clear()`).
+
+2. **Portable Cross-Platform Setup (`src/setup.rs`)**
+   - `agent-kernel setup` probes installed tools (`codex`, `agy`, `gemini`, `claude`, `GEMINI_API_KEY`) and extracts adapters, role policies, universal `SKILL.md`, and `providers.toml` into `~/.config/agent-kernel/` (or `%APPDATA%\agent-kernel` on Windows / `$AGENT_KERNEL_HOME`).
+
+3. **Atomic Protocol, Combined-Tree Verification & Anti-Gaming Gates (`src/domain.rs`, `src/git_workspace.rs`, `src/verifier.rs`)**
+   - `lease_epoch` fencing, `spec_rev`/`base_sha` cascading invalidation, `Combiner` merge trees verified by `anti-gaming-diff-gate` (blocking out-of-scope edits, test tampering, and skip tags), real test commands, and heterogeneous `SemanticReview` delivering branches `ak/<task_id>` or `fast_forward_cas`.
+
+4. **Multi-Provider Quota Router & Cascade Protection (`src/quota.rs`, `src/router.rs`, `src/cloud_bridge.rs`)**
+   - `QuotaLedger` (SQLite WAL `BEGIN IMMEDIATE` / PostgreSQL `FOR UPDATE` + heartbeat lease renewal + P0 reserve gating), `CapabilityRouter` (`HardFilter` + `CacheAffinity` + `SameVendorPenalty`), `max_handoffs` circuit breaker, `<=20s` in-place backoff, and lock-safe `DirtyWip` snapshots on `refs/agent-kernel/wip/...`.
+
+5. **Minimal Dual-Layer `.md` Standard & DB Source of Truth (`src/scaffold.rs`, `policies/`)**
+   - `agent-kernel init-project` scaffolds 4 lean static project files (`AGENTS.md`, `docs/repository-map.md`, `contracts/`, `.agent-kernel/roles/`); dynamic state lives in SQLite/Postgres, and `HANDOFF.md` + `AUDIT_REPORT.md` export directly from verified DB facts.
+
+6. **Bilingual EN/ZH Mission Control PWA, Universal Skill & Cross-Platform Tray HUD (`v0.5b`)**
+   - **Fixed Dual-Origin Isolation**: `agent-kernel ui` defaults to `http://127.0.0.1:17420/` (Authenticated Mission Control + PWA `manifest.json` + instant `中文 / EN` toggle + multi-project switcher + 5h/Weekly quota bars) and `http://127.0.0.1:17421/` (Strict CSP Read-Only Artifact Preview), responsive from `380px` narrow side panes to desktop browsers.
+   - **Universal Agent Skill**: `agent-kernel setup` automatically installs bilingual [skills/agent-kernel/SKILL.md](./skills/agent-kernel/SKILL.md) to `~/.config/agent-kernel/skills/agent-kernel/SKILL.md` and `~/.agents/skills/agent-kernel/SKILL.md` for Codex, Antigravity, and Claude Code discovery.
+   - **Optional 3-OS Tray Companion `agent-kernel-hud` (`apps/hud/`)**: Decoupled crate (`tao + wry + tray-icon`) keeping headless Linux servers GUI-free while giving macOS Menu Bar, Windows System Tray, and Linux AppIndicator users a floating `460×740` WebView, isolated preview launcher, and localized OS notifications (`AGENT_KERNEL_LANG=zh|en` or OS locale).
+
+---
+
+## Quick Start (macOS / Linux / Windows)
 
 ```bash
-# 1. 拉取源码并安装二进制（安装后可在任意目录直接调用 `agent-kernel`）
+# 1. Clone and install the headless-safe kernel CLI
 git clone https://github.com/zhouyu08512-collab/agent-kernel.git
 cd agent-kernel
 cargo install --path .
 
-# 2. 一次性初始化本机多平台适配与账号池配置（释放到 ~/.config/agent-kernel/）
+# 2. (Optional desktop companion) Install the cross-platform tray HUD
+# Linux prerequisites: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev pkg-config
+cargo install --path apps/hud
+
+# 3. Initialize adapters, policies, universal SKILL.md, and provider slots
 agent-kernel setup
-# 可选：同时运行 `agent-kernel detect` 查看已检测 CLI；如需覆盖重生成加 `--force`
+# Optional: inspect detected CLIs via `agent-kernel detect` (use `--force` to refresh assets)
 ```
 
-### 对现有项目或新项目开始工作
+### Initialize a Target Repository (New or Existing)
 
 ```bash
 cd /path/to/your-project
 
-# 若是全新项目，先 git init；若已有项目，确保工作区干净并忽略运行时产物：
 cat <<'EOF' >> .gitignore
 .agent-kernel/kernel.db*
 .agent-kernel/worktrees/
@@ -59,92 +69,88 @@ cat <<'EOF' >> .gitignore
 .agent-kernel/reports/
 EOF
 
-# 为项目写入极简双层 .md 规范并提交基线
 agent-kernel init-project --repo .
 git add -A && git commit -m "chore: init agent-kernel"
 ```
 
 ---
 
-## 两种真实工作模式：`run-live` 与 `run-swarm`
+## Live Execution Modes: `run-live` & `run-swarm`
 
-### 模式 1：单切片实现 + 异构审查闭环（`run-live`）
+### Mode 1: Single-Slice Implementation + Heterogeneous Review (`run-live`)
 
 ```bash
 agent-kernel run-live \
   --repo /path/to/your-project \
-  --goal "修复导出接口仅导出当前页的问题，使其按当前筛选全量导出" \
+  --goal "Fix CSV export so it exports all filtered rows instead of the current page only" \
   --impl-slot codex-local \
   --review-slot antigravity-local \
   --test-cmd "pytest" \
   --scope src/export/
 ```
 
-> 也可以把 `--impl-slot` 和 `--review-slot` 对调，让 Antigravity 主写、Codex 审查；省略 `--test-cmd` 时内核会自动识别 `Cargo.toml` / `package.json` / `go.mod` / `pyproject.toml`。
+> Swap `--impl-slot` and `--review-slot` freely; omit `--test-cmd` to auto-detect `Cargo.toml`, `package.json`, `go.mod`, or `pyproject.toml`.
 
-### 模式 2：一次下单，同时拉起多会话并行（`run-swarm`）
+### Mode 2: Unbounded Multi-Session Parallel Swarm (`run-swarm`)
 
-使用 `--slice` 指定多个并发切片（或使用 `--plan swarm.json` / `swarm.toml` 自定义任意依赖 DAG），`SwarmScheduler` 会自动按健康槽位和 `max_concurrency` 并行拉起多个 Antigravity + Codex 会话（同时并发执行只读调研/歧义检查），最后经 `Combiner` 合成并验收：
+Use `--slice` flags (or `--plan swarm.json`) to dispatch parallel worktrees across healthy provider slots, execute independent verification on the combined tree, and ship `ak/<task_id>`:
 
 ```bash
 agent-kernel run-swarm \
   --repo /path/to/your-project \
-  --goal "完成接口重构并补充新模块与文档" \
-  --slice "api:实现 backend/api.py 新端点并保持兼容，只修改 backend/api.py" \
-  --slice "client:创建 frontend/client.ts 对接新端点，只修改 frontend/client.ts" \
+  --goal "Refactor API endpoint and add matching frontend client + docs" \
+  --slice "api:Implement new backend/api.py endpoint cleanly; modify backend/api.py only" \
+  --slice "client:Add frontend/client.ts integration; modify frontend/client.ts only" \
   --include-ambiguity \
   --test-cmd "npm test" \
   --scope backend/api.py --scope frontend/client.ts
 ```
 
-也支持通过 `--plan plan.json` 指定完整子任务 DAG 与显式槽位绑定（格式示例）：
+Or define a full DAG with `--plan plan.json`:
 
 ```json
 {
   "subtasks": [
-    { "id": "investigate", "kind": "investigate", "description": "梳理现有筛选参数", "needs_worktree": false },
-    { "id": "fix-api", "kind": "implement", "description": "实现全量导出", "depends_on": ["investigate"], "needs_worktree": true, "slot": "codex-local" },
-    { "id": "add-ui", "kind": "implement", "description": "更新导出按钮状态", "depends_on": ["investigate"], "needs_worktree": true, "slot": "antigravity-local" }
+    { "id": "investigate", "kind": "investigate", "description": "Inspect existing filter parameters", "needs_worktree": false },
+    { "id": "fix-api", "kind": "implement", "description": "Export full filtered dataset", "depends_on": ["investigate"], "needs_worktree": true, "slot": "codex-local" },
+    { "id": "add-ui", "kind": "implement", "description": "Update export button state", "depends_on": ["investigate"], "needs_worktree": true, "slot": "antigravity-local" }
   ]
 }
 ```
 
 ---
 
-## 在 Antigravity / Codex 多会话客户端中如何配合
+## Multi-Session Client Workflow & Observability
 
-- **在 Antigravity 或 Codex 任意会话中直接驱动**：你可以把新开的 Antigravity/Codex 会话当成总控台，让它调用 `agent-kernel run-live` 或 `agent-kernel run-swarm`。
-- **手动多开会话并行也不冲突**：如果你在 Antigravity 里同时开了多个会话处理不同需求，只要它们都通过 `agent-kernel` 调度落盘，内核会为每个子任务分配独立 Git Worktree，并共用目标仓库下的 `.agent-kernel/kernel.db` 做 WAL 事务额度预扣与并发门控。
-- **过程与交付物全部可见**：
-  - **客户端会话**：[adapters/codex_adapter.sh](./adapters/codex_adapter.sh) 默认不传 `--ephemeral`（仅当 `CODEX_EPHEMERAL=1` 时启用），每次派发给 `codex-local` 的会话都会留在 Codex 客户端的「最近」或对应项目列表；[adapters/agy_adapter.sh](./adapters/agy_adapter.sh) 同样会记录真实的 `agy conversation_id`。
-  - **独立交付分支**：默认生成 `ak/<task_id>`（加 `--land-main` 且 Release Gate 全绿时才 CAS 合入主分支）；随时用 `git diff main..ak/<task_id>` 审阅全部合并后的改动。
-  - **结构化留痕报告与飞行黑匣子**：每次执行（包括门禁打回时生成 `ak/<task_id>-wip`）都在 `<repo>/.agent-kernel/reports/` 生成 `HANDOFF.md` 与 `AUDIT_REPORT.md`，在 `<repo>/.agent-kernel/telemetry/flight-<task_id>.json` 记录脱敏诊断；运行 `agent-kernel bundle-report --repo <repo>` 可打包 `<20KB` 分享包。
-  - **实时过程看板与异源安全预览**：执行期间可用 `agent-kernel watch --repo <repo>` 查看实时进度，或用 `agent-kernel ui --repo <repo>` 启动双端口物理隔离的控制台（Control Token 鉴权）与只读产物预览（独立端口 + 严格 CSP）。
-  - **真实 5h / Weekly 额度同步与无感升级**：`run-live` / `run-swarm` / `quota --sync` 自动通过 `agy usage` 与 Codex rollout `rate_limits` 同步真实水位与重置时间，老版本 `.agent-kernel/kernel.db` 在升级迁移前自动生成 `.bak-v04-*` 备份并热同步配置。
-  - **开启第三平台 Gemini（可选）**：执行 `export GEMINI_API_KEY=...` 后重跑 `agent-kernel setup --force`，即可自动启用 `gemini-cloud`。
+- **Drive from Any Client Session**: Invoke `agent-kernel` from Codex, Antigravity, or Claude Code directly or via the auto-installed `SKILL.md`.
+- **Conflict-Free Concurrent Sessions**: Multiple sessions targeting the same repo safely coordinate through isolated Git worktrees and SQLite WAL `BEGIN IMMEDIATE` quota reservations.
+- **Full Auditability & Controls**:
+  - Delivery branches `ak/<task_id>` (or `ak/<task_id>-wip` on gate rejection) with full `HANDOFF.md`, `AUDIT_REPORT.md`, and `<20KB` redacted telemetry bundles (`agent-kernel bundle-report`).
+  - Live progress via `agent-kernel watch --repo <repo>`, bilingual Mission Control (`17420`), read-only CSP Preview (`17421`), and `agent-kernel-hud` tray controls (`Pause` / `Resume` / `Inject Note` / `Accept Current`).
+  - Real 5h & Weekly quota sync via `agy usage` and Codex rollout `rate_limits` (`agent-kernel doctor --fix` or `agent-kernel quota --sync`).
 
-## 本地测试与常用辅助命令
+## Common Commands & Verification
 
 ```bash
-# 查看所有本地工具探测状态 / 自检与自动修复
+# Detect local tools / run preflight & seamless DB upgrade
 cargo run -- detect
 agent-kernel doctor --repo /path/to/your-project --fix
 
-# 同步并查看真实官方 5h 与 Weekly 剩余额度
+# Sync and inspect live 5h & Weekly provider headroom
 agent-kernel quota --db sqlite:///path/to/your-project/.agent-kernel/kernel.db --sync
 
-# 实时终端看板 & 双端口隔离控制/预览面板
+# Live terminal watcher & bilingual dual-port Mission Control + Preview
 agent-kernel watch --repo /path/to/your-project
 agent-kernel ui --repo /path/to/your-project
 
-# 打包 <20KB 脱敏飞行诊断包 / 聚类历史摩擦热点
+# Redacted <20KB flight bundle & historical friction clustering
 agent-kernel bundle-report --repo /path/to/your-project
 agent-kernel evolve-analyze --dir /path/to/your-project/.agent-kernel/telemetry
 
-# 使用参考锚点跑多会话并行 Swarm
-agent-kernel run-swarm --repo /path/to/your-project --goal "..." --must-have "主流程真实可运行" --ref-image ./ref.png
+# Run with locked acceptance anchors & visual references
+agent-kernel run-swarm --repo /path/to/your-project --goal "..." --must-have "End-to-end flow works" --ref-image ./ref.png
 
-# 运行内建 DAG + 故障注入 + 交接端到端 Demo 与全部回归测试
+# Run built-in DAG + fault-injection demo & full test suite
 cargo run -- demo
 cargo test -- --nocapture
 ```

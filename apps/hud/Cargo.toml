@@ -1,0 +1,13 @@
+[package]
+name = "agent-kernel-hud"
+version = "0.5.1"
+edition = "2021"
+description = "Cross-platform native system tray & floating Mission Control companion for agent-kernel"
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+tao = "0.38"
+tray-icon = "0.28"
+wry = "0.58"
