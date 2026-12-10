@@ -11,6 +11,8 @@ short_backoff_threshold_secs = 20
 stall_timeout_secs = 180
 # Reservation lease TTL, continuously renewed on adapter heartbeat/progress events
 reservation_ttl_secs = 60
+# Offline network wait budget before persisting NetworkOffline suspension for `agent-kernel resume`
+offline_wait_secs = 900
 
 # --- Local Execution Slots (Full Worktree / Shell / Runtime Verification Authority) ---
 
@@ -23,6 +25,9 @@ min_jitter_ms = 800
 adapter_program = "sh"
 adapter_args = ["adapters/codex_adapter.sh"]
 profile_dir = "~/.codex"
+# Optional explicit model + reasoning effort pin (e.g. model = "gpt-5.3-codex", reasoning_effort = "high")
+# model = "gpt-5.3-codex"
+# reasoning_effort = "high"
 context_window_tokens = 200000
 capabilities = ["coding", "reasoning", "architecture", "local_shell"]
 max_concurrency = 1
@@ -39,6 +44,9 @@ min_jitter_ms = 800
 adapter_program = "sh"
 adapter_args = ["adapters/agy_adapter.sh"]
 profile_dir = "~/.gemini/antigravity"
+# Optional explicit model + reasoning effort pin (`agy models` lists available IDs)
+# model = "gemini-4-neon-high"
+# reasoning_effort = "high"
 context_window_tokens = 256000
 capabilities = ["coding", "investigate", "verify", "local_shell", "browser_runtime"]
 max_concurrency = 2

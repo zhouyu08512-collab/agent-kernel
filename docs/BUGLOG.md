@@ -90,23 +90,23 @@
 ---
 
 ### BUG-012：长任务执行中途断网直接失败退出，且 15s 固定假心跳掩盖 TCP 半开卡死
-- **状态**：`Open` → **计划于 v0.6a 修复（P0 最高优先级，[REQ-026](./REQUIREMENTS.md#req-026) · [ROADMAP `T-01~T-03`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损p0--方案-a-首站)）**
+- **状态**：`Fixed`（**`v0.6a` 已修复**，[REQ-026](./REQUIREMENTS.md#req-026) · [ROADMAP `T-01~T-03`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付) · 自动化测试：`network_offline_preserves_slot_health_zero_handoffs_captures_wip_and_recovers`、`network_offline_timeout_suspends_and_resume_skips_completed_siblings`）
 - **发现时间**：2026-12-10（代码审计确认 `src/router.rs` + `adapters/codex_adapter.sh` + `adapters/agy_adapter.sh`）
 - **实测证据与根因分析**：
   1. `codex_adapter.sh` 与 `agy_adapter.sh` 当前只识别 `429 / quota / rate_limit`；一旦遇到断网（DNS 失败、`ECONNRESET`、`stream disconnected`），CLI 非零退出后会被内核判定为 `AdapterOutcome::Failed`（`src/router.rs`），导致整轮 Swarm 直接报错中止、未及时落盘 `DirtyWip`，且缺乏 `agent-kernel resume` 跳过已完成兄弟切片的机制；
   2. 两份脚本内的后台循环每 15s 无条件输出 `{"event":"heartbeat"}`，若断网使底层 CLI 卡死在 TCP 半开连接里，假心跳会持续给 Watchdog 续命，既不会切入离线等待也无法及时熔断保存现场。
-- **永久解决方案（REQ-026）**：引入独立的 `AdapterOutcome::NetworkOffline`（不标黑槽位、不计入 `max_handoffs`、立即退还预扣），将假心跳绑定到子进程真实 I/O 活跃度，并在短断网时保存 `DirtyWip` 后进入 `WaitingNetwork` 指数探活自愈；超长断网或重启后通过 `agent-kernel resume` 跳过已完成切片无损续跑。
+- **永久解决方案（REQ-026）**：引入独立的 `AdapterOutcome::NetworkOffline`（不标黑槽位、不计入 `max_handoffs`、立即结算退还预扣），将 5 个适配器的心跳改为绑定 `$TMP_OUT` + `$TMP_ERR` 真实字节增长（允许前 3 次静默启动/思考期），并在断网时捕获 `DirtyWip` 后进入 `WaitingNetwork` 指数探活自愈；超长断网后记录 `PauseReason::NetworkOffline`，并通过 `agent-kernel resume` + `filter_incomplete_subtasks` 跳过已完成切片无损续跑。
 
 ---
 
 ### BUG-013：底层调用 Codex / Antigravity 的实际模型型号与思考档位完全黑盒（不可指定、不可观测、不可留痕）
-- **状态**：`Open` → **计划于 v0.6a 修复（P0 最高优先级，[REQ-030](./REQUIREMENTS.md#req-030) · [ROADMAP `T-04-model`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损p0--方案-a-首站)）**
+- **状态**：`Fixed`（**`v0.6a` 已修复**，[REQ-030](./REQUIREMENTS.md#req-030) · [ROADMAP `T-03b`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付) · 自动化测试：`model_and_effort_config_flows_through_adapter_and_telemetry`）
 - **发现时间**：2026-12-10（真实项目实测与源码审计确认）
 - **实测证据与根因分析**：
   1. [codex_adapter.sh](../adapters/codex_adapter.sh) 当前固定传 `--ignore-user-config` 且未传入 `-m <model>` 与 `-c model_reasoning_effort=...`，会直接跳过用户在 `~/.codex/config.toml` 配置的默认模型；
   2. [agy_adapter.sh](../adapters/agy_adapter.sh) 当前未传入 `--model <model>` 与 `--effort <level>`，也未调用 `agy models` 探测可用模型目录；
   3. 两个适配器在解析 stdout JSON 时只上报 `thread_id`/`conversation_id` 与 `usage`，未上报实际落地的模型型号与思考档位；`ProviderSlot`、`LiveSubtaskState`、`SubtaskFlightStats`、`HANDOFF.md` 与 Mission Control 界面全链路只显示槽位名（`codex-local` / `antigravity-local`），无法判断调用的是顶配模型还是轻量模型，也无法按角色分级控成本。
-- **永久解决方案（REQ-030）**：支持在 `providers.toml` 槽位、角色策略与 CLI 参数显式指定 `model` 与 `reasoning_effort`；适配器透传 `codex -m / -c model_reasoning_effort` 与 `agy --model / --effort` 并回传 `requested_model` / `actual_model`；控制台、终端 `watch`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json` 全链路清晰展示真实执行模型与档位。
+- **永久解决方案（REQ-030）**：支持在 `providers.toml` 槽位、角色策略与 `--model` / `--reasoning-effort` 显式指定模型与思考档位；适配器透传 `codex -m / -c model_reasoning_effort` 与 `agy --model / --effort` 并上报 `model_resolved` 事件（`ResolvedModelInfo`）；`detect` 增加 `agy models` 与 `~/.codex/config.toml` 默认配置探测；控制台、`watch`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json` 全链路展示真实执行模型与档位。
 
 ---
 

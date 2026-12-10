@@ -18,8 +18,8 @@ use crate::quota::{
 };
 use crate::store::KernelStore;
 use crate::worker::{
-    AdapterOutcome, HeartbeatRenewHook, JsonlAdapterRunner, RateLimitKind, SubtaskKind,
-    WorkerContext, WorkerOutput,
+    AdapterOutcome, HeartbeatRenewHook, JsonlAdapterRunner, RateLimitKind, ResolvedModelInfo,
+    SubtaskKind, WorkerContext, WorkerOutput,
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -42,6 +42,12 @@ pub struct RouterSettings {
     pub stall_timeout_secs: u64,
     #[serde(default = "default_reservation_ttl_secs")]
     pub reservation_ttl_secs: i64,
+    #[serde(default = "default_offline_wait_secs")]
+    pub offline_wait_secs: u64,
+    #[serde(default = "default_offline_probe_initial_ms")]
+    pub offline_probe_initial_ms: u64,
+    #[serde(default)]
+    pub offline_probe_addr: Option<String>,
 }
 
 fn default_max_handoffs() -> usize {
@@ -59,6 +65,12 @@ fn default_stall_timeout_secs() -> u64 {
 fn default_reservation_ttl_secs() -> i64 {
     60
 }
+fn default_offline_wait_secs() -> u64 {
+    900
+}
+fn default_offline_probe_initial_ms() -> u64 {
+    5_000
+}
 
 impl Default for RouterSettings {
     fn default() -> Self {
@@ -68,6 +80,9 @@ impl Default for RouterSettings {
             short_backoff_threshold_secs: default_short_backoff_secs(),
             stall_timeout_secs: default_stall_timeout_secs(),
             reservation_ttl_secs: default_reservation_ttl_secs(),
+            offline_wait_secs: default_offline_wait_secs(),
+            offline_probe_initial_ms: default_offline_probe_initial_ms(),
+            offline_probe_addr: None,
         }
     }
 }
@@ -84,6 +99,10 @@ pub struct SlotConfigEntry {
     #[serde(default)]
     pub adapter_args: Vec<String>,
     pub profile_dir: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub context_window_tokens: u64,
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -110,6 +129,10 @@ pub struct RoleRoutingPolicy {
     #[serde(default = "default_role_mode")]
     pub mode: String,
     pub pin: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub failover_mode: FailoverMode,
     #[serde(default = "default_true")]
@@ -190,6 +213,13 @@ impl ProvidersConfig {
             })
             .collect()
     }
+
+    pub fn slot_model_map(&self) -> HashMap<String, (Option<String>, Option<String>)> {
+        self.slots
+            .iter()
+            .map(|s| (s.id.clone(), (s.model.clone(), s.reasoning_effort.clone())))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +239,8 @@ pub struct RoutingRequest {
     pub avoid_vendor: Option<String>,
     pub excluded_slots: Vec<String>,
     pub preferred_slots: Vec<String>,
+    pub requested_model: Option<String>,
+    pub reasoning_effort: Option<String>,
 }
 
 impl RoutingRequest {
@@ -242,6 +274,8 @@ impl RoutingRequest {
             avoid_vendor: None,
             excluded_slots: vec![],
             preferred_slots: vec![],
+            requested_model: None,
+            reasoning_effort: None,
         }
     }
 }
@@ -407,14 +441,34 @@ pub struct FailoverRunReport {
     pub handoffs_used: usize,
     pub total_tokens_spent: u64,
     pub total_cached_tokens: u64,
+    pub model_info: ResolvedModelInfo,
     pub output: WorkerOutput,
     pub wip_snapshots: Vec<WipSnapshot>,
+}
+
+async fn probe_network_connectivity(explicit_addr: Option<&str>) -> bool {
+    let targets: Vec<&str> = match explicit_addr {
+        Some(a) if !a.trim().is_empty() => vec![a.trim()],
+        _ => vec!["1.1.1.1:443", "8.8.8.8:443"],
+    };
+    for addr in targets {
+        if let Ok(Ok(_)) = tokio::time::timeout(
+            Duration::from_millis(800),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub struct FailoverExecutor {
     store: Arc<dyn KernelStore>,
     ledger: Arc<dyn QuotaLedger>,
     settings: RouterSettings,
+    slot_models: HashMap<String, (Option<String>, Option<String>)>,
 }
 
 impl FailoverExecutor {
@@ -427,7 +481,16 @@ impl FailoverExecutor {
             store,
             ledger,
             settings,
+            slot_models: HashMap::new(),
         }
+    }
+
+    pub fn with_slot_models(
+        mut self,
+        slot_models: HashMap<String, (Option<String>, Option<String>)>,
+    ) -> Self {
+        self.slot_models = slot_models;
+        self
     }
 
     /// Executes a subtask through external JSONL adapters with:
@@ -525,6 +588,21 @@ impl FailoverExecutor {
                 slot_env.push(("AGENT_KERNEL_PROFILE_DIR".to_string(), pdir.clone()));
             }
             slot_env.push(("AGENT_KERNEL_SLOT_ID".to_string(), slot.slot_id.clone()));
+            let configured_pair = self.slot_models.get(&slot.slot_id);
+            let resolved_req_model = req
+                .requested_model
+                .clone()
+                .or_else(|| configured_pair.and_then(|(m, _)| m.clone()));
+            let resolved_effort = req
+                .reasoning_effort
+                .clone()
+                .or_else(|| configured_pair.and_then(|(_, e)| e.clone()));
+            if let Some(ref m) = resolved_req_model {
+                slot_env.push(("AGENT_KERNEL_MODEL".to_string(), m.clone()));
+            }
+            if let Some(ref eff) = resolved_effort {
+                slot_env.push(("AGENT_KERNEL_REASONING_EFFORT".to_string(), eff.clone()));
+            }
 
             let runner = JsonlAdapterRunner::new(
                 slot.adapter_program.clone(),
@@ -551,6 +629,7 @@ impl FailoverExecutor {
                     Some(&hb_hook),
                 )
                 .await?;
+            let model_info = run_res.model_info;
 
             match run_res.outcome {
                 AdapterOutcome::Completed { output, usage, .. } => {
@@ -572,9 +651,109 @@ impl FailoverExecutor {
                         handoffs_used,
                         total_tokens_spent,
                         total_cached_tokens,
+                        model_info,
                         output,
                         wip_snapshots,
                     });
+                }
+
+                AdapterOutcome::NetworkOffline {
+                    message,
+                    usage,
+                    raw_log_path,
+                } => {
+                    let spent = usage.total_tokens();
+                    total_tokens_spent = total_tokens_spent.saturating_add(spent);
+                    total_cached_tokens = total_cached_tokens.saturating_add(usage.cached_tokens);
+                    self.ledger
+                        .settle_reservation(
+                            &reservation.reservation_id,
+                            spent,
+                            usage.cached_tokens,
+                            false,
+                        )
+                        .await?;
+
+                    // Invariants: NEVER mark slot Exhausted/CoolingDown, NEVER increment handoffs_used.
+                    let reason = format!("network_offline: {message}");
+                    if let Some(wip) = self
+                        .capture_dirty_wip(ctx, attempt_no, &raw_log_path, &reason)
+                        .await?
+                    {
+                        latest_wip = Some(wip.clone());
+                        wip_snapshots.push(wip);
+                    }
+                    let _ = self
+                        .store
+                        .transition_stage(
+                            &ctx.task_id,
+                            ctx.spec_rev,
+                            lease_epoch,
+                            TaskStage::WaitingNetwork,
+                        )
+                        .await;
+
+                    let mut reconnected = false;
+                    if self.settings.offline_wait_secs > 0 {
+                        let deadline = tokio::time::Instant::now()
+                            + Duration::from_secs(self.settings.offline_wait_secs);
+                        let mut wait_ms = self.settings.offline_probe_initial_ms.max(10);
+                        loop {
+                            if probe_network_connectivity(
+                                self.settings.offline_probe_addr.as_deref(),
+                            )
+                            .await
+                            {
+                                reconnected = true;
+                                break;
+                            }
+                            let now = tokio::time::Instant::now();
+                            if now >= deadline {
+                                break;
+                            }
+                            let step = Duration::from_millis(wait_ms).min(deadline - now);
+                            tokio::select! {
+                                _ = cancel.cancelled() => {
+                                    return Err(KernelError::WorkerError(format!(
+                                        "subtask '{}' cancelled while waiting for network",
+                                        ctx.subtask.id
+                                    )));
+                                }
+                                _ = tokio::time::sleep(step) => {}
+                            }
+                            wait_ms = wait_ms.saturating_mul(2).min(30_000);
+                        }
+                    }
+
+                    if reconnected {
+                        // Reuse the exact same slot to preserve Prompt Cache & context.
+                        req.pin_slot_or_vendor = Some(slot.slot_id.clone());
+                        let _ = self
+                            .store
+                            .transition_stage(
+                                &ctx.task_id,
+                                ctx.spec_rev,
+                                lease_epoch,
+                                TaskStage::Executing,
+                            )
+                            .await;
+                        continue;
+                    }
+
+                    self.record_circuit_break_suspension(
+                        &ctx.task_id,
+                        ctx.spec_rev,
+                        lease_epoch,
+                        PauseReason::NetworkOffline,
+                        latest_wip.as_ref().map(|w| w.wip_sha.clone()),
+                        serde_json::json!({
+                            "slot_id": slot.slot_id,
+                            "reason": reason,
+                            "offline_wait_secs": self.settings.offline_wait_secs,
+                        }),
+                    )
+                    .await?;
+                    return Err(KernelError::NetworkOffline(message));
                 }
 
                 AdapterOutcome::Cancelled { usage, .. } => {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +11,9 @@ use tokio_util::sync::CancellationToken;
 use crate::domain::{KernelError, Result};
 use crate::quota::QuotaLedger;
 use crate::router::{FailoverExecutor, RoleRoutingPolicy, RoutingRequest};
-use crate::worker::{AgentWorker, SubtaskKind, SubtaskSpec, WorkerContext, WorkerOutput};
+use crate::worker::{
+    AgentWorker, ResolvedModelInfo, SubtaskKind, SubtaskSpec, WorkerContext, WorkerOutput,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SwarmSubtaskEntry {
@@ -39,6 +41,24 @@ pub struct SubtaskTelemetry {
     pub tokens: u64,
     pub cached_tokens: u64,
     pub handoffs_used: usize,
+    #[serde(default)]
+    pub model_info: ResolvedModelInfo,
+}
+
+/// Filters out sibling subtasks that already completed and strips them from
+/// downstream `depends_on` lists so `agent-kernel resume` never repeats finished work.
+pub fn filter_incomplete_subtasks(
+    initial: Vec<SubtaskSpec>,
+    completed_ids: &HashSet<String>,
+) -> Vec<SubtaskSpec> {
+    initial
+        .into_iter()
+        .filter(|s| !completed_ids.contains(&s.id))
+        .map(|mut s| {
+            s.depends_on.retain(|dep| !completed_ids.contains(dep));
+            s
+        })
+        .collect()
 }
 
 /// Loads a DAG plan from a `.toml` or `.json` file into `SubtaskSpec` entries
@@ -104,6 +124,8 @@ pub struct RoutedSwarmWorker {
     slot_overrides: HashMap<String, String>,
     retry_concurrency_wait_ms: u64,
     max_concurrency_retries: usize,
+    model_override: Option<String>,
+    effort_override: Option<String>,
     telemetry: Arc<Mutex<HashMap<String, SubtaskTelemetry>>>,
 }
 
@@ -129,8 +151,20 @@ impl RoutedSwarmWorker {
             slot_overrides,
             retry_concurrency_wait_ms: 2000,
             max_concurrency_retries: 60,
+            model_override: None,
+            effort_override: None,
             telemetry: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn with_model_override(
+        mut self,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+    ) -> Self {
+        self.model_override = model;
+        self.effort_override = reasoning_effort;
+        self
     }
 
     pub fn with_concurrency_retry(mut self, wait_ms: u64, max_retries: usize) -> Self {
@@ -167,6 +201,18 @@ impl AgentWorker for RoutedSwarmWorker {
             if policy.mode == "pin" {
                 req.pin_slot_or_vendor = policy.pin.clone();
             }
+            if req.requested_model.is_none() {
+                req.requested_model = policy.model.clone();
+            }
+            if req.reasoning_effort.is_none() {
+                req.reasoning_effort = policy.reasoning_effort.clone();
+            }
+        }
+        if let Some(ref m) = self.model_override {
+            req.requested_model = Some(m.clone());
+        }
+        if let Some(ref e) = self.effort_override {
+            req.reasoning_effort = Some(e.clone());
         }
 
         // Allow local-only subscription pools to handle read-only subtasks without API PAYG slots.
@@ -211,6 +257,7 @@ impl AgentWorker for RoutedSwarmWorker {
                             tokens: report.total_tokens_spent,
                             cached_tokens: report.total_cached_tokens,
                             handoffs_used: report.handoffs_used,
+                            model_info: report.model_info,
                         },
                     );
                     return Ok(report.output);

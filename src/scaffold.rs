@@ -126,6 +126,17 @@ pub fn export_markdown_reports(
     audits: &[HandoffAuditRecord],
     out_dir: &Path,
 ) -> Result<(PathBuf, PathBuf)> {
+    export_markdown_reports_with_models(bundle, audits, &[], out_dir)
+}
+
+/// Renders deterministic `HANDOFF.md` and `AUDIT_REPORT.md` directly from SQLite/PG
+/// truth plus optional resolved model & reasoning-effort metadata.
+pub fn export_markdown_reports_with_models(
+    bundle: &HandoffBundle,
+    audits: &[HandoffAuditRecord],
+    model_rows: &[(String, String, Option<String>, Option<String>)],
+    out_dir: &Path,
+) -> Result<(PathBuf, PathBuf)> {
     std::fs::create_dir_all(out_dir).map_err(|e| KernelError::StoreError(e.to_string()))?;
 
     let mut handoff_md = String::new();
@@ -230,6 +241,19 @@ pub fn export_markdown_reports(
             h.wip_ref,
             h.reason
         );
+    }
+    if !model_rows.is_empty() {
+        let _ = writeln!(handoff_md, "\n## Executed Models & Reasoning Effort");
+        let _ = writeln!(audit_md, "\n## Executed Models & Reasoning Effort");
+        for (sub_id, slot_id, model, effort) in model_rows {
+            let line = format!(
+                "- `{sub_id}` · slot=`{slot_id}` · model=`{}` · effort=`{}`",
+                model.as_deref().unwrap_or("slot-default"),
+                effort.as_deref().unwrap_or("default")
+            );
+            let _ = writeln!(handoff_md, "{line}");
+            let _ = writeln!(audit_md, "{line}");
+        }
     }
 
     let handoff_path = out_dir.join("HANDOFF.md");

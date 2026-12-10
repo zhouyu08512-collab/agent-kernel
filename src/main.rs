@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,7 +29,9 @@ use agent_kernel::quota_sync::sync_live_quotas_for_slots;
 use agent_kernel::router::{
     CapabilityRouter, FailoverExecutor, FailoverMode, ProvidersConfig, RoutingRequest,
 };
-use agent_kernel::scaffold::{export_markdown_reports, scaffold_project};
+use agent_kernel::scaffold::{
+    export_markdown_reports, export_markdown_reports_with_models, scaffold_project,
+};
 use agent_kernel::scheduler::SwarmScheduler;
 use agent_kernel::setup::{
     detect_default_test_cmd, register_project, resolve_runtime_assets, resolve_slot_adapter_paths,
@@ -37,7 +39,9 @@ use agent_kernel::setup::{
 };
 use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
-use agent_kernel::swarm_runner::{load_swarm_plan, role_key_for_kind, RoutedSwarmWorker};
+use agent_kernel::swarm_runner::{
+    filter_incomplete_subtasks, load_swarm_plan, role_key_for_kind, RoutedSwarmWorker,
+};
 use agent_kernel::telemetry::{
     analyze_flight_dir, bundle_flight_reports, export_evolution_plan, propose_evolutions,
     write_flight_report, FlightReport, SlotQuotaSummary, SubtaskFlightStats,
@@ -151,6 +155,12 @@ enum Commands {
         auto_approve_intent: bool,
         #[arg(long, default_value_t = false)]
         wait_for_approval: bool,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        reasoning_effort: Option<String>,
+        #[arg(long)]
+        offline_wait_secs: Option<u64>,
     },
     /// Run a zero-ceiling parallel DAG swarm across all healthy slots (Investigate + Parallel Slices -> Combiner -> Independent Verifier -> Semantic Review)
     RunSwarm {
@@ -192,6 +202,39 @@ enum Commands {
         wait_for_approval: bool,
         #[arg(long)]
         resume_task: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        reasoning_effort: Option<String>,
+        #[arg(long)]
+        offline_wait_secs: Option<u64>,
+    },
+    /// Resume a suspended, gate-approved, or NetworkOffline task without repeating completed sibling slices
+    Resume {
+        #[arg(long)]
+        repo: PathBuf,
+        #[arg(long = "task")]
+        task_id: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        #[arg(long = "slice")]
+        slices: Vec<String>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long)]
+        test_cmd: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        reasoning_effort: Option<String>,
+        #[arg(long)]
+        offline_wait_secs: Option<u64>,
+        #[arg(long, default_value_t = false)]
+        auto_approve_intent: bool,
+        #[arg(long, default_value_t = false)]
+        wait_for_approval: bool,
     },
     /// Watch live task progress, Round Digest, previewable artifacts, and real 5h/weekly quotas
     Watch {
@@ -411,6 +454,9 @@ async fn main() -> anyhow::Result<()> {
             land_main,
             auto_approve_intent,
             wait_for_approval,
+            model,
+            reasoning_effort,
+            offline_wait_secs,
         } => {
             run_live_multi_platform(
                 repo,
@@ -427,6 +473,9 @@ async fn main() -> anyhow::Result<()> {
                 land_main,
                 auto_approve_intent,
                 wait_for_approval,
+                model,
+                reasoning_effort,
+                offline_wait_secs,
             )
             .await?;
         }
@@ -450,6 +499,9 @@ async fn main() -> anyhow::Result<()> {
             auto_approve_intent,
             wait_for_approval,
             resume_task,
+            model,
+            reasoning_effort,
+            offline_wait_secs,
         } => {
             run_swarm_live(
                 repo,
@@ -471,6 +523,58 @@ async fn main() -> anyhow::Result<()> {
                 auto_approve_intent,
                 wait_for_approval,
                 resume_task,
+                model,
+                reasoning_effort,
+                offline_wait_secs,
+            )
+            .await?;
+        }
+        Commands::Resume {
+            repo,
+            task_id,
+            config,
+            plan,
+            slices,
+            goal,
+            test_cmd,
+            model,
+            reasoning_effort,
+            offline_wait_secs,
+            auto_approve_intent,
+            wait_for_approval,
+        } => {
+            let db_url = format!(
+                "sqlite://{}",
+                repo.join(".agent-kernel/kernel.db").display()
+            );
+            let store = SqliteStore::connect(&db_url).await?;
+            store.migrate().await?;
+            let bundle = store.build_handoff_bundle(&task_id).await?;
+            let resolved_goal = goal.unwrap_or_else(|| bundle.latest_spec.raw_user_prompt.clone());
+            drop(store);
+            run_swarm_live(
+                repo,
+                resolved_goal,
+                config,
+                plan,
+                slices,
+                false,
+                false,
+                None,
+                None,
+                test_cmd,
+                bundle.latest_spec.allowed_scope,
+                vec![],
+                vec![],
+                vec![],
+                1,
+                false,
+                auto_approve_intent,
+                wait_for_approval,
+                Some(task_id),
+                model,
+                reasoning_effort,
+                offline_wait_secs,
             )
             .await?;
         }
@@ -854,6 +958,51 @@ async fn detect_environment() {
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
         println!("  [{}] {env_key}", if present { "SET" } else { "UNSET" });
+    }
+    println!("=== Available Models Discovery ===");
+    if let Some(agy_bin) = resolve_cli_path("agy", &[format!("{home}/.local/bin/agy")]).await {
+        if let Ok(Ok(out)) = tokio::time::timeout(
+            Duration::from_secs(4),
+            Command::new(&agy_bin).arg("models").output(),
+        )
+        .await
+        {
+            if out.status.success() {
+                let models: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.starts_with("Fetching"))
+                    .map(ToOwned::to_owned)
+                    .collect();
+                println!("  agy models ({} total):", models.len());
+                for m in models.iter().take(8) {
+                    println!("    - {m}");
+                }
+            }
+        }
+    }
+    let codex_cfg_path = PathBuf::from(&home).join(".codex").join("config.toml");
+    if let Ok(raw_cfg) = std::fs::read_to_string(&codex_cfg_path) {
+        let mut codex_model: Option<String> = None;
+        let mut codex_effort: Option<String> = None;
+        for line in raw_cfg.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("model =") {
+                if let Some((_, val)) = trimmed.split_once('=') {
+                    codex_model = Some(val.trim().trim_matches('"').to_string());
+                }
+            } else if trimmed.starts_with("model_reasoning_effort =") {
+                if let Some((_, val)) = trimmed.split_once('=') {
+                    codex_effort = Some(val.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        if codex_model.is_some() || codex_effort.is_some() {
+            println!(
+                "  codex ~/.codex/config.toml default -> model={:?}, effort={:?}",
+                codex_model, codex_effort
+            );
+        }
     }
 }
 
@@ -1388,6 +1537,9 @@ async fn run_live_multi_platform(
     land_main: bool,
     auto_approve_intent: bool,
     wait_for_approval: bool,
+    model_override: Option<String>,
+    effort_override: Option<String>,
+    offline_wait_secs: Option<u64>,
 ) -> anyhow::Result<()> {
     let run_t0 = Instant::now();
     anyhow::ensure!(
@@ -1454,7 +1606,11 @@ async fn run_live_multi_platform(
     let store = Arc::new(SqliteStore::connect(&db_url).await?);
     store.migrate().await?;
 
-    let cfg = ProvidersConfig::from_file(&assets.config_path)?;
+    let mut cfg = ProvidersConfig::from_file(&assets.config_path)?;
+    if let Some(secs) = offline_wait_secs {
+        cfg.router.offline_wait_secs = secs;
+    }
+    let slot_models = cfg.slot_model_map();
     let mut slots = cfg.to_provider_slots()?;
     resolve_slot_adapter_paths(&mut slots, &assets);
     for slot in &mut slots {
@@ -1598,8 +1754,11 @@ async fn run_live_multi_platform(
     let mut impl_req = RoutingRequest::for_subtask(&task_id, "impl", SubtaskKind::Implement);
     impl_req.pin_slot_or_vendor = Some(impl_slot.clone());
     impl_req.failover_mode = FailoverMode::PeerTierFailover;
+    impl_req.requested_model = model_override.clone();
+    impl_req.reasoning_effort = effort_override.clone();
 
-    let exec = FailoverExecutor::new(store.clone(), store.clone(), cfg.router.clone());
+    let exec = FailoverExecutor::new(store.clone(), store.clone(), cfg.router.clone())
+        .with_slot_models(slot_models);
     let impl_report = exec
         .run_with_failover(
             &impl_ctx,
@@ -1853,7 +2012,25 @@ async fn run_live_multi_platform(
         .list_handoff_audits(&task_id, "semantic-review")
         .await?;
     audits.append(&mut rev_audits);
-    let (h_path, a_path) = export_markdown_reports(&final_bundle, &audits, &reports_dir)?;
+    let (h_path, a_path) = export_markdown_reports_with_models(
+        &final_bundle,
+        &audits,
+        &[
+            (
+                "impl".into(),
+                impl_report.final_slot_id.clone(),
+                impl_report.model_info.actual_model.clone(),
+                impl_report.model_info.reasoning_effort.clone(),
+            ),
+            (
+                "semantic-review".into(),
+                review_report.final_slot_id.clone(),
+                review_report.model_info.actual_model.clone(),
+                review_report.model_info.reasoning_effort.clone(),
+            ),
+        ],
+        &reports_dir,
+    )?;
 
     let snaps = store.list_slot_snapshots().await?;
     let frictions = derive_friction_codes(
@@ -1886,6 +2063,9 @@ async fn run_live_multi_platform(
                     tokens: impl_report.total_tokens_spent,
                     cached_tokens: impl_report.total_cached_tokens,
                     handoffs_used: impl_report.handoffs_used,
+                    requested_model: impl_report.model_info.requested_model.clone(),
+                    actual_model: impl_report.model_info.actual_model.clone(),
+                    reasoning_effort: impl_report.model_info.reasoning_effort.clone(),
                 },
                 SubtaskFlightStats {
                     subtask_id: "semantic-review".into(),
@@ -1895,6 +2075,9 @@ async fn run_live_multi_platform(
                     tokens: review_report.total_tokens_spent,
                     cached_tokens: review_report.total_cached_tokens,
                     handoffs_used: review_report.handoffs_used,
+                    requested_model: review_report.model_info.requested_model.clone(),
+                    actual_model: review_report.model_info.actual_model.clone(),
+                    reasoning_effort: review_report.model_info.reasoning_effort.clone(),
                 },
             ],
             verdict: Some(format!("{:?}", parsed_review.verdict)),
@@ -2355,6 +2538,9 @@ async fn run_swarm_live(
     auto_approve_intent: bool,
     wait_for_approval: bool,
     resume_task: Option<String>,
+    model_override: Option<String>,
+    effort_override: Option<String>,
+    offline_wait_secs: Option<u64>,
 ) -> anyhow::Result<()> {
     let run_t0 = Instant::now();
     anyhow::ensure!(
@@ -2503,13 +2689,40 @@ async fn run_swarm_live(
         }
     }
 
-    let (task_id, base_sha, is_resumed) = if let Some(ref existing_id) = resume_task {
-        let bundle = store.build_handoff_bundle(existing_id).await?;
-        (existing_id.clone(), bundle.task.base_sha.clone(), true)
-    } else {
-        let short_id = &uuid::Uuid::new_v4().to_string()[..8];
-        (format!("task-{short_id}"), base_sha, false)
-    };
+    let (task_id, base_sha, is_resumed, resumed_completed_ids, resumed_candidates) =
+        if let Some(ref existing_id) = resume_task {
+            let bundle = store.build_handoff_bundle(existing_id).await?;
+            let comp: HashSet<String> = bundle
+                .valid_candidates
+                .iter()
+                .map(|c| c.subtask_id.clone())
+                .collect();
+            let cands: Vec<String> = bundle
+                .valid_candidates
+                .iter()
+                .map(|c| c.candidate_sha.clone())
+                .collect();
+            (
+                existing_id.clone(),
+                bundle.task.base_sha.clone(),
+                true,
+                comp,
+                cands,
+            )
+        } else {
+            let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+            (
+                format!("task-{short_id}"),
+                base_sha,
+                false,
+                HashSet::new(),
+                Vec::new(),
+            )
+        };
+    if let Some(secs) = offline_wait_secs {
+        cfg.router.offline_wait_secs = secs;
+    }
+    let slot_models = cfg.slot_model_map();
     let log_dir = ak_dir.join("logs").join(&task_id);
     tokio::fs::create_dir_all(&log_dir).await?;
     let mut live_writer = LiveEventWriter::start(&repo, &task_id, "run-swarm", &goal)?;
@@ -2518,9 +2731,15 @@ async fn run_swarm_live(
         .map(|s| LiveSubtaskState {
             id: s.id.clone(),
             kind: role_key_for_kind(s.kind).to_string(),
-            status: "running".to_string(),
+            status: if resumed_completed_ids.contains(&s.id) {
+                "completed".to_string()
+            } else {
+                "running".to_string()
+            },
             slot_id: None,
             tokens: 0,
+            model: None,
+            reasoning_effort: None,
         })
         .collect();
     let _ = live_writer.flush_state();
@@ -2595,20 +2814,22 @@ async fn run_swarm_live(
         assets.config_path.display()
     );
 
-    let exec = Arc::new(FailoverExecutor::new(
-        store.clone(),
-        store.clone(),
-        cfg.router.clone(),
-    ));
-    let worker = Arc::new(RoutedSwarmWorker::new(
-        exec.clone(),
-        store.clone(),
-        cfg.roles.clone(),
-        has_api_payg,
-        lease.epoch,
-        log_dir.clone(),
-        slot_overrides,
-    ));
+    let exec = Arc::new(
+        FailoverExecutor::new(store.clone(), store.clone(), cfg.router.clone())
+            .with_slot_models(slot_models),
+    );
+    let worker = Arc::new(
+        RoutedSwarmWorker::new(
+            exec.clone(),
+            store.clone(),
+            cfg.roles.clone(),
+            has_api_payg,
+            lease.epoch,
+            log_dir.clone(),
+            slot_overrides,
+        )
+        .with_model_override(model_override.clone(), effort_override.clone()),
+    );
     let scheduler = SwarmScheduler::new(
         store.clone(),
         FactBus::new(64),
@@ -2618,9 +2839,22 @@ async fn run_swarm_live(
     .with_control_source(store.clone())
     .with_strict_intent_gate(!auto_approve_intent);
 
-    let mut pending_dag = initial_subtasks.clone();
+    let mut pending_dag = if is_resumed {
+        let filtered = filter_incomplete_subtasks(initial_subtasks.clone(), &resumed_completed_ids);
+        if !resumed_completed_ids.is_empty() {
+            println!(
+                "    Resume checkpoint: skipped {} completed slice(s) {:?}; {} remaining",
+                resumed_completed_ids.len(),
+                resumed_completed_ids,
+                filtered.len()
+            );
+        }
+        filtered
+    } else {
+        initial_subtasks.clone()
+    };
     let mut accumulated_outputs: HashMap<String, WorkerOutput> = HashMap::new();
-    let mut accumulated_candidates: Vec<String> = Vec::new();
+    let mut accumulated_candidates: Vec<String> = resumed_candidates;
     let mut report = loop {
         let round_report = scheduler
             .run_dag(
@@ -2728,11 +2962,19 @@ async fn run_swarm_live(
 
     let mut primary_impl_vendor: Option<String> = None;
     let mut subtask_flights: Vec<SubtaskFlightStats> = Vec::new();
+    let mut report_model_rows: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for sub in &initial_subtasks {
         if let Some(tel) = telemetry.get(&sub.id) {
             println!(
-                "    - Subtask '{}' -> slot={} (vendor={}), tokens={}, cached={}, handoffs={}",
-                sub.id, tel.slot_id, tel.vendor, tel.tokens, tel.cached_tokens, tel.handoffs_used
+                "    - Subtask '{}' -> slot={} (vendor={}), model={:?} (effort={:?}), tokens={}, cached={}, handoffs={}",
+                sub.id,
+                tel.slot_id,
+                tel.vendor,
+                tel.model_info.actual_model,
+                tel.model_info.reasoning_effort,
+                tel.tokens,
+                tel.cached_tokens,
+                tel.handoffs_used
             );
             subtask_flights.push(SubtaskFlightStats {
                 subtask_id: sub.id.clone(),
@@ -2742,7 +2984,16 @@ async fn run_swarm_live(
                 tokens: tel.tokens,
                 cached_tokens: tel.cached_tokens,
                 handoffs_used: tel.handoffs_used,
+                requested_model: tel.model_info.requested_model.clone(),
+                actual_model: tel.model_info.actual_model.clone(),
+                reasoning_effort: tel.model_info.reasoning_effort.clone(),
             });
+            report_model_rows.push((
+                sub.id.clone(),
+                tel.slot_id.clone(),
+                tel.model_info.actual_model.clone(),
+                tel.model_info.reasoning_effort.clone(),
+            ));
             if let Some(st) = live_writer
                 .state
                 .subtasks
@@ -2752,6 +3003,8 @@ async fn run_swarm_live(
                 st.status = "completed".to_string();
                 st.slot_id = Some(tel.slot_id.clone());
                 st.tokens = tel.tokens;
+                st.model = tel.model_info.actual_model.clone();
+                st.reasoning_effort = tel.model_info.reasoning_effort.clone();
             }
             if matches!(
                 sub.kind,
@@ -3043,7 +3296,18 @@ async fn run_swarm_live(
         .list_handoff_audits(&task_id, "semantic-review")
         .await?;
     audits.append(&mut rev_audits);
-    let (h_path, a_path) = export_markdown_reports(&final_bundle, &audits, &reports_dir)?;
+    report_model_rows.push((
+        "semantic-review".into(),
+        review_report.final_slot_id.clone(),
+        review_report.model_info.actual_model.clone(),
+        review_report.model_info.reasoning_effort.clone(),
+    ));
+    let (h_path, a_path) = export_markdown_reports_with_models(
+        &final_bundle,
+        &audits,
+        &report_model_rows,
+        &reports_dir,
+    )?;
 
     subtask_flights.push(SubtaskFlightStats {
         subtask_id: "semantic-review".into(),
@@ -3053,6 +3317,9 @@ async fn run_swarm_live(
         tokens: review_report.total_tokens_spent,
         cached_tokens: review_report.total_cached_tokens,
         handoffs_used: review_report.handoffs_used,
+        requested_model: review_report.model_info.requested_model.clone(),
+        actual_model: review_report.model_info.actual_model.clone(),
+        reasoning_effort: review_report.model_info.reasoning_effort.clone(),
     });
     let snaps = store.list_slot_snapshots().await?;
     let frictions = derive_friction_codes(

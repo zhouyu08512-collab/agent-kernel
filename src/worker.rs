@@ -253,6 +253,16 @@ pub fn compose_repo_context(
     parts.join("\n\n")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ResolvedModelInfo {
+    #[serde(default)]
+    pub requested_model: Option<String>,
+    #[serde(default)]
+    pub actual_model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RateLimitKind {
@@ -268,6 +278,14 @@ pub enum AdapterEvent {
     Progress {
         message: String,
     },
+    ModelResolved {
+        #[serde(default)]
+        requested_model: Option<String>,
+        #[serde(default)]
+        actual_model: Option<String>,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
     Usage {
         input_tokens: u64,
         output_tokens: u64,
@@ -280,6 +298,9 @@ pub enum AdapterEvent {
     RateLimited {
         kind: RateLimitKind,
         retry_after_secs: Option<u64>,
+        message: String,
+    },
+    NetworkError {
         message: String,
     },
     Done {
@@ -304,6 +325,11 @@ pub enum AdapterOutcome {
         usage: UsageStats,
         raw_log_path: PathBuf,
     },
+    NetworkOffline {
+        message: String,
+        usage: UsageStats,
+        raw_log_path: PathBuf,
+    },
     Stalled {
         idle_secs: u64,
         usage: UsageStats,
@@ -323,6 +349,7 @@ pub enum AdapterOutcome {
 #[derive(Debug, Clone)]
 pub struct AdapterRunResult {
     pub pgid: Option<i32>,
+    pub model_info: ResolvedModelInfo,
     pub outcome: AdapterOutcome,
 }
 
@@ -484,6 +511,20 @@ impl JsonlAdapterRunner {
         let mut collected_claims: Vec<SourcedClaim> = Vec::new();
         let mut done_output: Option<WorkerOutput> = None;
         let mut rate_limit_hit: Option<(RateLimitKind, Option<u64>, String)> = None;
+        let mut network_error_hit: Option<String> = None;
+        let mut model_info = ResolvedModelInfo {
+            requested_model: self
+                .slot_env
+                .iter()
+                .find(|(k, _)| k == "AGENT_KERNEL_MODEL")
+                .map(|(_, v)| v.clone()),
+            actual_model: None,
+            reasoning_effort: self
+                .slot_env
+                .iter()
+                .find(|(k, _)| k == "AGENT_KERNEL_REASONING_EFFORT")
+                .map(|(_, v)| v.clone()),
+        };
 
         let watchdog = tokio::time::sleep(self.stall_timeout);
         tokio::pin!(watchdog);
@@ -496,6 +537,7 @@ impl JsonlAdapterRunner {
                     let _ = tokio::fs::write(&raw_log_path, raw_log.as_bytes()).await;
                     return Ok(AdapterRunResult {
                         pgid,
+                        model_info,
                         outcome: AdapterOutcome::Cancelled { usage, raw_log_path },
                     });
                 }
@@ -505,6 +547,7 @@ impl JsonlAdapterRunner {
                     let _ = tokio::fs::write(&raw_log_path, raw_log.as_bytes()).await;
                     return Ok(AdapterRunResult {
                         pgid,
+                        model_info,
                         outcome: AdapterOutcome::Stalled {
                             idle_secs: self.stall_timeout.as_secs(),
                             usage,
@@ -530,6 +573,21 @@ impl JsonlAdapterRunner {
                                             hook.on_heartbeat().await;
                                         }
                                     }
+                                    AdapterEvent::ModelResolved {
+                                        requested_model,
+                                        actual_model,
+                                        reasoning_effort,
+                                    } => {
+                                        if requested_model.is_some() {
+                                            model_info.requested_model = requested_model;
+                                        }
+                                        if actual_model.is_some() {
+                                            model_info.actual_model = actual_model;
+                                        }
+                                        if reasoning_effort.is_some() {
+                                            model_info.reasoning_effort = reasoning_effort;
+                                        }
+                                    }
                                     AdapterEvent::Usage { input_tokens, output_tokens, cached_tokens } => {
                                         usage.input_tokens = usage.input_tokens.saturating_add(input_tokens);
                                         usage.output_tokens = usage.output_tokens.saturating_add(output_tokens);
@@ -545,6 +603,10 @@ impl JsonlAdapterRunner {
                                     }
                                     AdapterEvent::RateLimited { kind, retry_after_secs, message } => {
                                         rate_limit_hit = Some((kind, retry_after_secs, message));
+                                        break;
+                                    }
+                                    AdapterEvent::NetworkError { message } => {
+                                        network_error_hit = Some(message);
                                         break;
                                     }
                                     AdapterEvent::Done { summary, candidate_sha, mut claims } => {
@@ -567,6 +629,7 @@ impl JsonlAdapterRunner {
                             let _ = tokio::fs::write(&raw_log_path, raw_log.as_bytes()).await;
                             return Ok(AdapterRunResult {
                                 pgid,
+                                model_info,
                                 outcome: AdapterOutcome::Failed {
                                     error: format!("stdout read error: {e}"),
                                     usage,
@@ -579,7 +642,7 @@ impl JsonlAdapterRunner {
             }
         }
 
-        if rate_limit_hit.is_some() {
+        if rate_limit_hit.is_some() || network_error_hit.is_some() {
             kill_process_group_and_wait(pgid).await;
         }
         let status = child
@@ -594,9 +657,22 @@ impl JsonlAdapterRunner {
         }
         let _ = tokio::fs::write(&raw_log_path, raw_log.as_bytes()).await;
 
+        if let Some(message) = network_error_hit {
+            return Ok(AdapterRunResult {
+                pgid,
+                model_info,
+                outcome: AdapterOutcome::NetworkOffline {
+                    message,
+                    usage,
+                    raw_log_path,
+                },
+            });
+        }
+
         if let Some((kind, retry_after_secs, message)) = rate_limit_hit {
             return Ok(AdapterRunResult {
                 pgid,
+                model_info,
                 outcome: AdapterOutcome::RateLimited {
                     kind,
                     retry_after_secs,
@@ -610,6 +686,7 @@ impl JsonlAdapterRunner {
         if let Some(output) = done_output {
             return Ok(AdapterRunResult {
                 pgid,
+                model_info,
                 outcome: AdapterOutcome::Completed {
                     output,
                     usage,
@@ -621,6 +698,7 @@ impl JsonlAdapterRunner {
         if status.success() {
             return Ok(AdapterRunResult {
                 pgid,
+                model_info,
                 outcome: AdapterOutcome::Completed {
                     output: WorkerOutput {
                         summary: raw_log.trim().to_string(),
@@ -636,6 +714,7 @@ impl JsonlAdapterRunner {
 
         Ok(AdapterRunResult {
             pgid,
+            model_info,
             outcome: AdapterOutcome::Failed {
                 error: format!("adapter exited with {}: {}", status, stderr_str),
                 usage,

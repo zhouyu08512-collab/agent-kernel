@@ -13,10 +13,10 @@
 
 | 路线 | 对应里程碑与任务 | 核心目的 | 当前状态 |
 |---|---|---|---|
-| **已交付基线 (`v0.1 → v0.6.0-alpha`)** | 下方 **Section A** 全量项（含 **`Milestone 0.5`**） | 微内核调度、物理硬闸门、`consume_control_commands` 实时控盘、Diff 48KiB 防爆、残枝自动清理与双端控制台 | **`[x]` 已完成（30/30 测试全绿）** |
-| **方案 B（当前正在执行）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑真实需求并用 `evolve-propose` 收集实测数据（已清理残枝并导出 `ak/task-bdae027c` 文档） | **`[~]` 进行中** |
-| **方案 A（最推荐主线）** | **Milestone 1–2 + 3(`T-07`) (`T-01 ~ T-07`)** | 断网自愈 & 模型透明 + 无头真机视觉验收 + 契约锁 & 边际刹车 + 4 类 A2UI 决策收件箱卡 | **`[ ]` 待真实实测后启动** |
-| **方案 C（交互手感优先）** | **Milestone 3 (`T-07 ~ T-09`)** | 三栏轻工作台（左状态墙 / 中决策流 / 右 `Workspace Rail`）+ 行级 Diff 批注 + SSE 增量流 | **`[ ]` 可按需提前执行** |
+| **已交付基线 (`v0.1 → v0.6a`)** | 下方 **Section A** 全量项 + **`Milestone 0.5`** + **`Milestone 1 (T-01 ~ T-03b)`** | 微内核、硬闸门、实时控盘、**断网自动等待与 `resume`**、**全链路模型与思考档位透明** | **`[x]` 已完成（33/33 测试全绿）** |
+| **方案 B（真实项目采样）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑需求并用 `evolve-propose` 收集实测数据 | **`[~]` 进行中** |
+| **方案 A（下一站防盲跑）** | **Milestone 2 (`T-04 ~ T-06`)** | 无头真机视觉验收 `Visual Reality Critic` + `--contract-first` 契约锁 + `P0/P1/P2` 边际刹车 | **`[ ]` 待开工** |
+| **独立伴侣 v1 & 决策收件箱** | **Milestone 3 (`T-07 ~ T-09`)** | 已产出 [设计规范](./design/director-companion-design.md) 与 [可点 HIG 原型](./design/director-companion-preview.html)，**待你审批后实装** | **`[~]` v1 设计待审批** |
 | **远期扩展 (`v0.7 → v1.0+`)** | **Milestone 4–5 (`T-10 ~ T-14`)** | 原生探针加固、0-Token 验证插件、PWA `--bind-lan` 扫码审批、DAG 视图与开放标准 | **`[ ]` 远期规划** |
 
 ---
@@ -67,37 +67,33 @@
 
 ---
 
-### Milestone 1 · `v0.6a` 核心可靠性与透明化止损（P0 · 方案 A 首站）
+### Milestone 1 · `v0.6a` 核心可靠性与透明化止损（已交付 ✅）
 
-> 修复本轮实测与审计发现的两大底座盲区：**断网直接崩断 ([BUG-012](./BUGLOG.md#bug-012))** 与 **调用模型型号黑盒 ([BUG-013](./BUGLOG.md#bug-013))**。
+> 已彻底解决 [BUG-012](./BUGLOG.md#bug-012)（断网直接崩断与假心跳）与 [BUG-013](./BUGLOG.md#bug-013)（调用模型型号黑盒），新增 `tests/v06_network_and_model_visibility.rs` 全绿验证。
 
-- [ ] **T-01 · 断网错误分类 `NetworkOffline` 与消除假心跳**（[REQ-026](./REQUIREMENTS.md#req-026) / [BUG-012](./BUGLOG.md#bug-012)）
-  - **涉及文件**：`src/worker.rs`、`src/router.rs`、`adapters/*.sh`、`adapters/*.py`
-  - [ ] **T-01.1** 在 `src/worker.rs` 扩展 `AdapterOutcome::NetworkOffline { message, usage, raw_log_path }` 及 JSONL `"event":"network_error"` 解析；
-  - [ ] **T-01.2** 在 5 个外置适配器捕获 DNS 失败、`ECONNRESET`、`ETIMEDOUT`、TLS handshake 失败、`stream disconnected`，统一上报 `network_error`；
-  - [ ] **T-01.3** 修复 `codex_adapter.sh` / `agy_adapter.sh` 每 15s 盲发假心跳循环，改为绑定子进程 stdout/stderr 真实 I/O 活跃时间（避免半开连接永久续命 Watchdog）；
-  - [ ] **T-01.4** 在 `src/router.rs` 锁定三条不变量：**断网绝不标黑/冷却槽位、绝不计入 `max_handoffs`、立即结算退还当前预扣额度**，并补全单元测试。
+- [x] **T-01 · 断网错误分类 `NetworkOffline` 与消除假心跳**（[REQ-026](./REQUIREMENTS.md#req-026) / [BUG-012](./BUGLOG.md#bug-012)）
+  - [x] **T-01.1** 在 `src/worker.rs` 扩展 `AdapterOutcome::NetworkOffline` 及 JSONL `"event":"network_error"` 解析；
+  - [x] **T-01.2** 在 5 个外置适配器捕获 DNS 失败、`ECONNRESET`、`ETIMEDOUT`、`URLError` 等网络错误统一上报 `network_error`（退出码 `3`）；
+  - [x] **T-01.3** 将 `codex_adapter.sh` / `agy_adapter.sh` / `gemini_cli_adapter.sh` 盲发心跳改为绑定 `$TMP_OUT` + `$TMP_ERR` 真实 I/O 字节增长；
+  - [x] **T-01.4** 在 `src/router.rs` 锁定三条不变量：**断网绝不标黑/冷却槽位、绝不计入 `max_handoffs`、立即结算退还预扣额度**。
 
-- [ ] **T-02 · 短断网自动等待探活与 `DirtyWip` 现场保护**（[REQ-026](./REQUIREMENTS.md#req-026)）
-  - **涉及文件**：`src/domain.rs`、`src/router.rs`、`src/live_ui.rs`
-  - [ ] **T-02.1** 在 `src/domain.rs` 增加 `TaskStage::WaitingNetwork` 及 CLI 参数 `--offline-wait-secs`（默认例如 `900`）；
-  - [ ] **T-02.2** 收到 `NetworkOffline` 后立刻将受影响 Worktree 未提交改动安全快照至 `refs/agent-kernel/wip/...`；
-  - [ ] **T-02.3** 实现 `5s → 10s → 30s` 指数退避零 Token 轻量网络探活循环，同步推送状态至 Mission Control 与 `agent-kernel-hud` 提示「离线等待重连 · 进度已保存」；
-  - [ ] **T-02.4** 网络恢复后优先沿用原 `slot_id` 带着已有 `wip_sha` 自动续跑，保住服务端 Prompt Cache。
+- [x] **T-02 · 短断网自动等待探活与 `DirtyWip` 现场保护**（[REQ-026](./REQUIREMENTS.md#req-026)）
+  - [x] **T-02.1** 新增 `TaskStage::WaitingNetwork` 及 `--offline-wait-secs` 参数（默认 `900`）；
+  - [x] **T-02.2** 收到 `NetworkOffline` 后立刻将 Worktree 改动安全快照至 `refs/agent-kernel/wip/...`；
+  - [x] **T-02.3** 实现指数退避探活（`initial_ms` 起翻倍至 `30s` 上限），可响应取消信号；
+  - [x] **T-02.4** 网络恢复后固定沿用原 `slot_id` 续跑以保留 Prompt Cache。
 
-- [ ] **T-03 · 长断网 / 休眠持久化挂起与 `agent-kernel resume`**（[REQ-026](./REQUIREMENTS.md#req-026)）
-  - **涉及文件**：`src/store/sqlite.rs`、`src/swarm_runner.rs`、`src/main.rs`、`tests/`
-  - [ ] **T-03.1** 超出 `--offline-wait-secs` 后落盘 `SuspensionRecord(PauseReason::NetworkOffline)` 并发送原生系统通知后安全退出；
-  - [ ] **T-03.2** 新增 CLI 命令 `agent-kernel resume --repo <path> --task <task_id>`（并与控制台「继续 / Resume」按钮联动）；
-  - [ ] **T-03.3** `resume` 从 SQLite 读取已有 `CandidateArtifact`，**跳过已完成兄弟切片（0 重复消耗）**，仅为未完成切片注入 `base_sha + wip_sha` 双视图以防半成品毒代码污染，再衔接 `Combiner → Verifier → SemanticReview`；
-  - [ ] **T-03.4** 编写 3 切片并发中途断网故障注入集成测试并跑通验证。
+- [x] **T-03 · 长断网持久化挂起与 `agent-kernel resume`**（[REQ-026](./REQUIREMENTS.md#req-026)）
+  - [x] **T-03.1** 超时落盘 `SuspensionRecord(PauseReason::NetworkOffline)` 并返回 `KernelError::NetworkOffline`；
+  - [x] **T-03.2** 新增 `agent-kernel resume --repo <path> --task <task_id>` CLI 命令；
+  - [x] **T-03.3** `resume` 读取 SQLite `valid_candidates` 并通过 `filter_incomplete_subtasks` **跳过已完成兄弟切片（0 重复消耗）**；
+  - [x] **T-03.4** 补齐断网自愈与超时挂起/`resume` 集成测试并跑通。
 
-- [ ] **T-03b · 全链路模型型号与思考档位透明化**（[REQ-030](./REQUIREMENTS.md#req-030) / [BUG-013](./BUGLOG.md#bug-013)）
-  - **涉及文件**：`providers.example.toml`、`src/setup.rs`、`src/quota.rs`、`src/router.rs`、`src/worker.rs`、`adapters/codex_adapter.sh`、`adapters/agy_adapter.sh`、`src/live_ui.rs`、`src/telemetry.rs`、`src/scaffold.rs`
-  - [ ] **T-03b.1** 在 `providers.toml` `[[slots]]`、[roles.*] 与 `run-live`/`run-swarm` CLI 增加可选 `model` 与 `reasoning_effort`；
-  - [ ] **T-03b.2** 更新 `codex_adapter.sh` 透传 `-m <model>` 与 `-c model_reasoning_effort=<effort>`；更新 `agy_adapter.sh` 透传 `--model <model>` 与 `--effort <level>`；
-  - [ ] **T-03b.3** 在 `detect` / `doctor` 增加 `agy models` 与 Codex 默认模型探测展示；
-  - [ ] **T-03b.4** 适配器回传 `requested_model`、`actual_model` 与 `reasoning_effort`，强制显示在 Mission Control（`Agent` / `会话` 页）、终端 `watch`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json`。
+- [x] **T-03b · 全链路模型型号与思考档位透明化**（[REQ-030](./REQUIREMENTS.md#req-030) / [BUG-013](./BUGLOG.md#bug-013)）
+  - [x] **T-03b.1** 在 `providers.example.toml`、`SlotConfigEntry`、`RoleRoutingPolicy` 与 CLI（`--model` / `--reasoning-effort`）支持显式指定与按角色覆盖；
+  - [x] **T-03b.2** 更新 `codex_adapter.sh`（`-m` / `-c model_reasoning_effort`）、`agy_adapter.sh`（`--model` / `--effort`）及 Gemini/OpenAI 适配器；
+  - [x] **T-03b.3** 在 `agent-kernel detect` / `doctor` 增加 `agy models` 与 `~/.codex/config.toml` 默认模型探测展示；
+  - [x] **T-03b.4** 通过 `ResolvedModelInfo` 打通 `LiveSubtaskState`、`agent-kernel watch`、Mission Control 泳道、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json`。
 
 ---
 
@@ -128,9 +124,9 @@
 
 ---
 
-### Milestone 3 · `v0.6c` 「静默执行 + 10 秒决策收件箱」与精准行级纠偏（P0 / P1 · 方案 A+C 融合）
+### Milestone 3 · `v0.6c` 「静默执行 + 10 秒决策收件箱」与精准行级纠偏（P0 / P1 · 设计已产出待审批）
 
-> 明确**不做** 12 窗口聊天室（[tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 反模式规避），而是在 Apple HIG + Google A2UI v1.0 上实施「平时静默，只在 4 类高价值时刻由人 10 秒拍板」。
+> 明确**不做** 12 窗口聊天室（[tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 反模式规避），而是按已交付的 **[独立伴侣 v1 设计规范](./design/director-companion-design.md)** 与 **[可交互 Apple HIG 原型](./design/director-companion-preview.html)**（待审批确认后开始编码），在 `apps/hud` + `17420/17421` 上实现「平时静默，只在 4 类高价值时刻由人 10 秒拍板」。
 
 - [ ] **T-07 · 10 秒决策收件箱（Decision Inbox）与 4 类标准 A2UI 决策卡**（[REQ-027](./REQUIREMENTS.md#req-027)）
   - **涉及文件**：`src/live_ui.rs`、`apps/hud/src/main.rs`

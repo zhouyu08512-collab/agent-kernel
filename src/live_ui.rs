@@ -75,6 +75,10 @@ pub struct LiveSubtaskState {
     pub status: String,
     pub slot_id: Option<String>,
     pub tokens: u64,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,9 +249,15 @@ pub async fn run_watch(repo: &Path, db_url: &str, once: bool) -> Result<()> {
                     println!("Review: verdict={v}, score={sc:.2}");
                 }
                 for sub in &st.subtasks {
+                    let model_tag = match (&sub.model, &sub.reasoning_effort) {
+                        (Some(m), Some(e)) => format!(" [{m} ({e})]"),
+                        (Some(m), None) => format!(" [{m}]"),
+                        (None, Some(e)) => format!(" [effort={e}]"),
+                        (None, None) => String::new(),
+                    };
                     println!(
-                        "  - [{}] {} (slot={:?}, tokens={})",
-                        sub.status, sub.id, sub.slot_id, sub.tokens
+                        "  - [{}] {} (slot={:?}{}, tokens={})",
+                        sub.status, sub.id, sub.slot_id, model_tag, sub.tokens
                     );
                 }
                 if let Some(ref d) = st.digest {
@@ -1975,7 +1985,7 @@ async function refresh() {{
             <div class="row-left">
               <div>
                 <div class="row-title">${{esc(x.id)}}</div>
-                <div class="row-sub mono">${{esc(x.kind)}} · ${{esc(x.slot_id || "-")}} · ${{x.tokens || 0}}t</div>
+                <div class="row-sub mono">${{esc(x.kind)}} · ${{esc(x.slot_id || "-")}}${{x.model ? ` · ${{esc(x.model)}}${{x.reasoning_effort ? ` (${{esc(x.reasoning_effort)}})` : ""}}` : ""}} · ${{x.tokens || 0}}t</div>
               </div>
             </div>
             <div class="row-right"><span class="${{pillClass(x.status,'')}}">${{esc(x.status)}}</span></div>

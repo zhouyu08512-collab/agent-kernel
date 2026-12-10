@@ -160,16 +160,16 @@
 > 完整有序排期、涉及文件与验收标准见：[ROADMAP_CHECKLIST.md](./ROADMAP_CHECKLIST.md)。
 
 ### REQ-026：断网自动等待自愈与跨重启断点续跑（`NetworkOffline` + `agent-kernel resume`）
-- **状态**：`Planned v0.6a`（P0 最高优先级，详见 [BUG-012](./BUGLOG.md#bug-012)）
+- **状态**：`Done`（**`v0.6a` 已落地**，详见 [BUG-012](./BUGLOG.md#bug-012) · [ROADMAP `T-01~T-03`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付)）
 - **详细要求**：
-  1. **错误语义严格分离**：在 `src/worker.rs`、`src/router.rs` 与外置适配器新增 `AdapterOutcome::NetworkOffline`。断网属于整机离线故障，**严禁将槽位标为 `Exhausted / Cooldown`，严禁累加 `max_handoffs`，并立即退还当前预扣额度**。
-  2. **消除假心跳误判**：适配器不再无条件每 15s 盲发心跳；心跳绑定子进程实际 I/O 活跃度，避免 TCP 半开挂死屏蔽 Watchdog。
+  1. **错误语义严格分离**：在 `src/worker.rs`、`src/router.rs` 与 5 个外置适配器实现 `AdapterOutcome::NetworkOffline`。断网属于整机离线故障，**严禁将槽位标为 `Exhausted / Cooldown`，严禁累加 `max_handoffs`，并立即退还当前预扣额度**。
+  2. **消除假心跳误判**：适配器心跳绑定 `$TMP_OUT`/`$TMP_ERR` 真实字节增长，避免 TCP 半开挂死屏蔽 Watchdog。
   3. **短断网自动等 + 长断网 `resume`**：
-     - 捕获 `NetworkOffline` 后立刻保存安全 `DirtyWip`（`refs/agent-kernel/wip/...`）并切入 `TaskStage::WaitingNetwork`；在 `--offline-wait-secs` 窗口内按 `5s → 10s → 30s` 轻量探活（0 Token），网络恢复后沿用原槽位保留 Prompt Cache 继续；
-     - 超过等待上限、合盖休眠或进程终止后，持久化 `SuspensionRecord(PauseReason::NetworkOffline)` 与已完成切片记录；恢复联网后运行 `agent-kernel resume --repo <repo> --task <task_id>` 仅续跑未完成切片，并保留 `base_sha + wip_sha` 双视图防半成品毒代码污染。
+     - 捕获 `NetworkOffline` 后立刻保存安全 `DirtyWip`（`refs/agent-kernel/wip/...`）并切入 `TaskStage::WaitingNetwork`；在 `--offline-wait-secs` 窗口内按指数退避轻量探活，网络恢复后沿用原槽位保留 Prompt Cache 继续；
+     - 超过等待上限后持久化 `SuspensionRecord(PauseReason::NetworkOffline)`；恢复联网后运行 `agent-kernel resume --repo <repo> --task <task_id>`（内部调用 `filter_incomplete_subtasks`）跳过已完成切片无损续跑。
 
 ### REQ-027：「静默执行 + 10 秒决策收件箱（Decision Inbox）」与行级 Diff 精准批注
-- **状态**：`Planned v0.6c`（P0 / P1，净室借鉴 [tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 高收益交互范式）
+- **状态**：`Design v1 Ready for Approval`（**设计方案 [director-companion-design.md](./design/director-companion-design.md) 与可点交互原型 [director-companion-preview.html](./design/director-companion-preview.html) 已交付待人类审批**，后续实装于 `Milestone 3` · 净室借鉴 [tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 与 [interaction-paradigm-decision.md](./research/interaction-paradigm-decision.md)）
 - **详细要求**：
   1. **静默自治 + 4 类关键帧 A2UI 决策卡**：平时保持最小存在感，只在 **Gate 0 方向校准（参考图 vs 实机截图并排对比）**、**歧义拍板**、**熔断告警**、**最终证据签收** 4 类时刻向控制台置顶推送标准 Google A2UI v1.0 决策卡。
   2. **三栏轻量化信息架构**：左栏按「运行中 / 待拍板 / 已交付」分组展示 `projects.json` 多仓库；中栏展示事件流与决策卡（支持与事件流分离的待发纠偏指令队列）；右栏常驻 `Workspace Rail`（5h/Weekly 余量 + 本轮修改文件列表与 `+N / -M` 行数）。
@@ -188,7 +188,7 @@
   2. 新增只读 DAG 依赖拓扑视图，直观展现 `--plan` 与 `run-swarm` 的切片依赖和合入状态。
 
 ### REQ-030：全链路模型型号与思考档位透明化（Model & Effort Pinning + Live Observability）
-- **状态**：`Planned v0.6a`（P0 最高优先级，详见 [BUG-013](./BUGLOG.md#bug-013)）
+- **状态**：`Done`（**`v0.6a` 已落地**，详见 [BUG-013](./BUGLOG.md#bug-013) · [ROADMAP `T-03b`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付)）
 - **详细要求**：
   1. **显式配置与按角色覆盖**：`providers.toml` 的 `[[slots]]` 新增可选 `model` 与 `reasoning_effort` 字段（并支持 `[roles.<role>]` 与 CLI 按角色/切片覆盖，例如让 `Investigate` 用轻量高速型号、`Implement` / `SemanticReview` 用顶配高思考档位）。
   2. **原生 CLI 透传与可用模型发现**：

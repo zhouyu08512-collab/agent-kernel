@@ -193,6 +193,7 @@ print(json.dumps({"event": "done", "summary": f"done {sid}", "candidate_sha": ca
         short_backoff_threshold_secs: 20,
         stall_timeout_secs: 60,
         reservation_ttl_secs: 60,
+        ..RouterSettings::default()
     };
     let exec = Arc::new(FailoverExecutor::new(
         store.clone(),

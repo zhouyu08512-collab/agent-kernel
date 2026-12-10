@@ -75,21 +75,43 @@ SUB_ID="$(python3 -c 'import sys,json; print(json.loads(sys.argv[1])["sub_id"])'
 printf '{"event":"progress","message":"agy (%s) for %s"}\n' "$MODE" "$SUB_ID"
 
 (
+  LAST_BYTES=0
+  SILENT_TICKS=0
   while true; do
     sleep 15
-    printf '{"event":"heartbeat"}\n'
+    OUT_B=$(wc -c < "$TMP_OUT" 2>/dev/null || echo 0)
+    ERR_B=$(wc -c < "$TMP_ERR" 2>/dev/null || echo 0)
+    CUR_BYTES=$((OUT_B + ERR_B))
+    if [ "$CUR_BYTES" -gt "$LAST_BYTES" ]; then
+      LAST_BYTES="$CUR_BYTES"
+      SILENT_TICKS=0
+      printf '{"event":"heartbeat"}\n'
+    elif [ "$SILENT_TICKS" -lt 3 ]; then
+      SILENT_TICKS=$((SILENT_TICKS + 1))
+      printf '{"event":"heartbeat"}\n'
+    fi
   done
 ) &
 HB_PID=$!
 
-MODE_FLAGS=""
-if [ "$MODE" = "accept-edits" ]; then
-  MODE_FLAGS="--mode accept-edits --dangerously-skip-permissions"
-fi
-
+REQ_MODEL="${AGENT_KERNEL_MODEL:-}"
+REQ_EFFORT="${AGENT_KERNEL_REASONING_EFFORT:-}"
 PROMPT_TEXT="$(cat "$TMP_PROMPT")"
+
+set --
+if [ "$MODE" = "accept-edits" ]; then
+  set -- "$@" --mode accept-edits --dangerously-skip-permissions
+fi
+if [ -n "$REQ_MODEL" ]; then
+  set -- "$@" --model "$REQ_MODEL"
+fi
+if [ -n "$REQ_EFFORT" ]; then
+  set -- "$@" --effort "$REQ_EFFORT"
+fi
+set -- "$@" --add-dir "$WORKDIR" --output-format json "--print=${PROMPT_TEXT}"
+
 set +e
-(cd "$WORKDIR" && "$BIN" ${MODE_FLAGS} --add-dir "$WORKDIR" --output-format json --print="$PROMPT_TEXT" > "$TMP_OUT" 2> "$TMP_ERR")
+(cd "$WORKDIR" && "$BIN" "$@" > "$TMP_OUT" 2> "$TMP_ERR")
 RC=$?
 set -e
 
@@ -101,6 +123,11 @@ if [ "$RC" -ne 0 ]; then
     MSG="$(tr '\n' ' ' < "$TMP_ERR" "$TMP_OUT" | head -c 300 | sed 's/"/\\"/g')"
     printf '{"event":"rate_limited","kind":"window_exhausted","retry_after_secs":null,"message":"%s"}\n' "$MSG"
     exit 2
+  fi
+  if grep -qiE 'could not resolve|dns|enotfound|eai_again|econnreset|etimedout|econnrefused|ehostunreach|enetunreach|tls|ssl|handshake|stream disconnected|connection closed|network is unreachable|broken pipe|socket hang up|failed to connect|fetch failed' "$TMP_ERR" "$TMP_OUT"; then
+    MSG="$(tr '\n' ' ' < "$TMP_ERR" "$TMP_OUT" | head -c 300 | sed 's/"/\\"/g')"
+    printf '{"event":"network_error","message":"%s"}\n' "$MSG"
+    exit 3
   fi
   cat "$TMP_ERR" >&2
   exit "$RC"
@@ -115,7 +142,7 @@ if [ "$MODE" = "accept-edits" ] && git -C "$WORKDIR" rev-parse HEAD >/dev/null 2
   CAND_SHA="$(git -C "$WORKDIR" rev-parse HEAD)"
 fi
 
-python3 - "$TMP_OUT" "$CAND_SHA" <<'PY'
+python3 - "$TMP_OUT" "$CAND_SHA" "$REQ_MODEL" "$REQ_EFFORT" <<'PY'
 import json, sys
 
 raw = ""
@@ -126,6 +153,9 @@ except Exception:
     pass
 
 cand_sha = sys.argv[2] if sys.argv[2] else None
+req_model = sys.argv[3].strip() or None
+req_effort = sys.argv[4].strip() or None
+actual_model = ""
 conv_id = ""
 response_text = raw
 inp = out = cached = 0
@@ -145,6 +175,11 @@ if raw:
                 parsed = None
     if isinstance(parsed, dict):
         conv_id = str(parsed.get("conversation_id") or "")
+        meta = parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else {}
+        if parsed.get("model"):
+            actual_model = str(parsed.get("model"))
+        elif meta.get("model"):
+            actual_model = str(meta.get("model"))
         if "response" in parsed and parsed["response"] is not None:
             response_text = str(parsed["response"]).strip()
         u = parsed.get("usage") or {}
@@ -152,6 +187,9 @@ if raw:
         out = int(u.get("output_tokens") or 0)
         cached = int(u.get("cache_read_tokens") or 0)
 
+if not actual_model:
+    actual_model = req_model or "agy-default"
+print(json.dumps({"event": "model_resolved", "requested_model": req_model, "actual_model": actual_model, "reasoning_effort": req_effort}))
 if conv_id:
     print(json.dumps({"event": "progress", "message": f"agy conversation_id={conv_id}"}))
 if inp or out or cached:

@@ -62,7 +62,9 @@ def main() -> int:
 
     payload = json.loads(raw)
     api_key = os.environ.get("GEMINI_API_KEY", "")
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-pro")
+    req_model = os.environ.get("AGENT_KERNEL_MODEL", "").strip()
+    req_effort = os.environ.get("AGENT_KERNEL_REASONING_EFFORT", "").strip() or None
+    model = req_model or os.environ.get("GEMINI_MODEL", "gemini-2.5-pro")
 
     if not api_key:
         emit(
@@ -98,6 +100,15 @@ def main() -> int:
             data = json.loads(resp.read().decode("utf-8"))
 
         meta = data.get("usageMetadata", {})
+        actual_model = str(data.get("modelVersion") or model)
+        emit(
+            {
+                "event": "model_resolved",
+                "requested_model": req_model or model,
+                "actual_model": actual_model,
+                "reasoning_effort": req_effort,
+            }
+        )
         emit(
             {
                 "event": "usage",
@@ -124,6 +135,9 @@ def main() -> int:
             return 2
         sys.stderr.write(f"Gemini HTTP {err.code}: {body_text}\n")
         return 1
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        emit({"event": "network_error", "message": str(err)[:400]})
+        return 3
     finally:
         stop_evt.set()
 

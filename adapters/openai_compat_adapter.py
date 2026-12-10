@@ -44,7 +44,9 @@ def main() -> int:
     payload = json.loads(raw_input)
     base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     api_key = os.environ.get("OPENAI_API_KEY", "")
-    model = os.environ.get("OPENAI_MODEL", "gpt-4.1")
+    req_model = os.environ.get("AGENT_KERNEL_MODEL", "").strip()
+    req_effort = os.environ.get("AGENT_KERNEL_REASONING_EFFORT", "").strip() or None
+    model = req_model or os.environ.get("OPENAI_MODEL", "gpt-4.1")
 
     if not api_key:
         emit(
@@ -94,6 +96,15 @@ def main() -> int:
 
         usage = data.get("usage", {})
         details = usage.get("prompt_tokens_details") or {}
+        actual_model = str(data.get("model") or model)
+        emit(
+            {
+                "event": "model_resolved",
+                "requested_model": req_model or model,
+                "actual_model": actual_model,
+                "reasoning_effort": req_effort,
+            }
+        )
         emit(
             {
                 "event": "usage",
@@ -128,6 +139,9 @@ def main() -> int:
             return 2
         sys.stderr.write(f"HTTP {err.code}: {body_text}\n")
         return 1
+    except (urllib.error.URLError, TimeoutError, OSError) as err:
+        emit({"event": "network_error", "message": str(err)[:400]})
+        return 3
     finally:
         stop_evt.set()
 

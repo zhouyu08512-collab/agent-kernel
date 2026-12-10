@@ -76,9 +76,22 @@ SUB_ID="$(python3 -c 'import sys,json; print(json.loads(sys.argv[1])["sub_id"])'
 printf '{"event":"progress","message":"codex exec (%s) for %s"}\n' "$SANDBOX" "$SUB_ID"
 
 (
+  LAST_BYTES=0
+  SILENT_TICKS=0
   while true; do
     sleep 15
-    printf '{"event":"heartbeat"}\n'
+    OUT_B=$(wc -c < "$TMP_OUT" 2>/dev/null || echo 0)
+    ERR_B=$(wc -c < "$TMP_ERR" 2>/dev/null || echo 0)
+    CUR_BYTES=$((OUT_B + ERR_B))
+    if [ "$CUR_BYTES" -gt "$LAST_BYTES" ]; then
+      LAST_BYTES="$CUR_BYTES"
+      SILENT_TICKS=0
+      printf '{"event":"heartbeat"}\n'
+    elif [ "$SILENT_TICKS" -lt 3 ]; then
+      # Initial thinking/startup grace period (up to 45s) before requiring real I/O activity
+      SILENT_TICKS=$((SILENT_TICKS + 1))
+      printf '{"event":"heartbeat"}\n'
+    fi
   done
 ) &
 HB_PID=$!
@@ -88,8 +101,23 @@ if [ "${CODEX_EPHEMERAL:-0}" = "1" ]; then
   EPHEMERAL_FLAG="--ephemeral"
 fi
 
+REQ_MODEL="${AGENT_KERNEL_MODEL:-}"
+REQ_EFFORT="${AGENT_KERNEL_REASONING_EFFORT:-}"
+
+set -- exec --json --ignore-user-config
+if [ -n "$EPHEMERAL_FLAG" ]; then
+  set -- "$@" "$EPHEMERAL_FLAG"
+fi
+if [ -n "$REQ_MODEL" ]; then
+  set -- "$@" -m "$REQ_MODEL"
+fi
+if [ -n "$REQ_EFFORT" ]; then
+  set -- "$@" -c "model_reasoning_effort=\"$REQ_EFFORT\""
+fi
+set -- "$@" --skip-git-repo-check -c 'approval_policy="never"' -s "$SANDBOX" -C "$WORKDIR" -o "$LAST_MSG" -
+
 set +e
-"$BIN" exec --json --ignore-user-config ${EPHEMERAL_FLAG} --skip-git-repo-check -c 'approval_policy="never"' -s "$SANDBOX" -C "$WORKDIR" -o "$LAST_MSG" - < "$TMP_PROMPT" > "$TMP_OUT" 2> "$TMP_ERR"
+"$BIN" "$@" < "$TMP_PROMPT" > "$TMP_OUT" 2> "$TMP_ERR"
 RC=$?
 set -e
 
@@ -102,15 +130,23 @@ if [ "$RC" -ne 0 ]; then
     printf '{"event":"rate_limited","kind":"window_exhausted","retry_after_secs":null,"message":"%s"}\n' "$MSG"
     exit 2
   fi
+  if grep -qiE 'could not resolve|dns|enotfound|eai_again|econnreset|etimedout|econnrefused|ehostunreach|enetunreach|tls|ssl|handshake|stream disconnected|connection closed|network is unreachable|broken pipe|socket hang up|failed to connect' "$TMP_ERR" "$TMP_OUT"; then
+    MSG="$(tr '\n' ' ' < "$TMP_ERR" "$TMP_OUT" | head -c 300 | sed 's/"/\\"/g')"
+    printf '{"event":"network_error","message":"%s"}\n' "$MSG"
+    exit 3
+  fi
   cat "$TMP_ERR" >&2
   exit "$RC"
 fi
 
-# Parse real thread.started and turn.completed usage counters from codex exec --json output
-python3 - "$TMP_OUT" <<'PY'
+# Parse real thread.started, model, and turn.completed usage counters from codex exec --json output
+python3 - "$TMP_OUT" "$REQ_MODEL" "$REQ_EFFORT" <<'PY'
 import json, sys
 inp = out = cached = 0
 thread_id = ""
+actual_model = ""
+req_model = sys.argv[2].strip() or None
+req_effort = sys.argv[3].strip() or None
 try:
     with open(sys.argv[1], "r", encoding="utf-8") as f:
         for line in f:
@@ -121,8 +157,13 @@ try:
                 ev = json.loads(line)
             except Exception:
                 continue
-            if ev.get("type") == "thread.started" and ev.get("thread_id"):
-                thread_id = str(ev["thread_id"])
+            if ev.get("model") and not actual_model:
+                actual_model = str(ev["model"])
+            if ev.get("type") == "thread.started":
+                if ev.get("thread_id"):
+                    thread_id = str(ev["thread_id"])
+                if ev.get("model") and not actual_model:
+                    actual_model = str(ev["model"])
             elif ev.get("type") == "turn.completed":
                 u = ev.get("usage") or {}
                 inp += int(u.get("input_tokens", 0))
@@ -130,6 +171,9 @@ try:
                 cached += int(u.get("cached_input_tokens", 0))
 except Exception:
     pass
+if not actual_model:
+    actual_model = req_model or "codex-default"
+print(json.dumps({"event": "model_resolved", "requested_model": req_model, "actual_model": actual_model, "reasoning_effort": req_effort}))
 if thread_id:
     print(json.dumps({"event": "progress", "message": f"codex thread_id={thread_id}"}))
 if inp or out or cached:

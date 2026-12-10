@@ -53,6 +53,9 @@ pub enum KernelError {
 
     #[error("worker stalled: subtask '{subtask_id}' idle for {idle_secs}s")]
     WorkerStalled { subtask_id: String, idle_secs: u64 },
+
+    #[error("network offline: {0}")]
+    NetworkOffline(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -61,6 +64,7 @@ pub enum TaskStage {
     Investigating,
     ContractConverged,
     Executing,
+    WaitingNetwork,
     Combining,
     Verifying,
     CandidateVerified,
@@ -89,6 +93,7 @@ pub enum PauseReason {
     BudgetExhausted,
     QuotaHandoffLimitReached,
     QuotaStrictWait,
+    NetworkOffline,
 }
 
 impl PauseReason {
@@ -102,6 +107,7 @@ impl PauseReason {
             Self::BudgetExhausted => "budget_exhausted",
             Self::QuotaHandoffLimitReached => "quota_handoff_limit_reached",
             Self::QuotaStrictWait => "quota_strict_wait",
+            Self::NetworkOffline => "network_offline",
         }
     }
 
@@ -115,6 +121,7 @@ impl PauseReason {
             "budget_exhausted" => Ok(Self::BudgetExhausted),
             "quota_handoff_limit_reached" => Ok(Self::QuotaHandoffLimitReached),
             "quota_strict_wait" => Ok(Self::QuotaStrictWait),
+            "network_offline" => Ok(Self::NetworkOffline),
             other => Err(KernelError::StoreError(format!(
                 "unknown pause_reason '{other}'"
             ))),

@@ -50,16 +50,36 @@ PY
 printf '{"event":"progress","message":"gemini CLI plan-mode for %s"}\n' "$SUB_ID"
 
 (
+  LAST_BYTES=0
+  SILENT_TICKS=0
   while true; do
     sleep 15
-    printf '{"event":"heartbeat"}\n'
+    OUT_B=$(wc -c < "$TMP_OUT" 2>/dev/null || echo 0)
+    ERR_B=$(wc -c < "$TMP_ERR" 2>/dev/null || echo 0)
+    CUR_BYTES=$((OUT_B + ERR_B))
+    if [ "$CUR_BYTES" -gt "$LAST_BYTES" ]; then
+      LAST_BYTES="$CUR_BYTES"
+      SILENT_TICKS=0
+      printf '{"event":"heartbeat"}\n'
+    elif [ "$SILENT_TICKS" -lt 3 ]; then
+      SILENT_TICKS=$((SILENT_TICKS + 1))
+      printf '{"event":"heartbeat"}\n'
+    fi
   done
 ) &
 HB_PID=$!
 
-set +e
+REQ_MODEL="${AGENT_KERNEL_MODEL:-}"
+REQ_EFFORT="${AGENT_KERNEL_REASONING_EFFORT:-}"
+set -- --approval-mode plan
+if [ -n "$REQ_MODEL" ]; then
+  set -- "$@" -m "$REQ_MODEL"
+fi
 PROMPT_STR="$(cat "$TMP_PROMPT")"
-"$BIN" --approval-mode plan -p "$PROMPT_STR" > "$TMP_OUT" 2> "$TMP_ERR"
+set -- "$@" -p "$PROMPT_STR"
+
+set +e
+"$BIN" "$@" > "$TMP_OUT" 2> "$TMP_ERR"
 RC=$?
 set -e
 
@@ -72,13 +92,21 @@ if [ "$RC" -ne 0 ]; then
     printf '{"event":"rate_limited","kind":"window_exhausted","retry_after_secs":null,"message":"%s"}\n' "$MSG"
     exit 2
   fi
+  if grep -qiE 'could not resolve|dns|enotfound|eai_again|econnreset|etimedout|econnrefused|ehostunreach|enetunreach|tls|ssl|handshake|stream disconnected|connection closed|network is unreachable|broken pipe|socket hang up|failed to connect|fetch failed' "$TMP_ERR" "$TMP_OUT"; then
+    MSG="$(tr '\n' ' ' < "$TMP_ERR" | head -c 300 | sed 's/"/\\"/g')"
+    printf '{"event":"network_error","message":"%s"}\n' "$MSG"
+    exit 3
+  fi
   cat "$TMP_ERR" >&2
   exit "$RC"
 fi
 
-python3 - "$TMP_OUT" <<'PY'
+python3 - "$TMP_OUT" "$REQ_MODEL" "$REQ_EFFORT" <<'PY'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     summary = f.read().strip()
+req_model = sys.argv[2].strip() or None
+req_effort = sys.argv[3].strip() or None
+print(json.dumps({"event": "model_resolved", "requested_model": req_model, "actual_model": req_model or "gemini-cli-default", "reasoning_effort": req_effort}))
 print(json.dumps({"event": "done", "summary": summary, "candidate_sha": None, "claims": []}, ensure_ascii=False))
 PY

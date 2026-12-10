@@ -16,6 +16,12 @@ pub struct SubtaskFlightStats {
     pub tokens: u64,
     pub cached_tokens: u64,
     pub handoffs_used: usize,
+    #[serde(default)]
+    pub requested_model: Option<String>,
+    #[serde(default)]
+    pub actual_model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
