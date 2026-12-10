@@ -52,12 +52,38 @@ fn find_agent_kernel_bin() -> PathBuf {
     PathBuf::from(exe_name)
 }
 
+fn resolve_initial_repo() -> PathBuf {
+    let args: Vec<String> = std::env::args().collect();
+    for pair in args.windows(2) {
+        if pair[0] == "--repo" {
+            let p = PathBuf::from(&pair[1]);
+            if p.is_dir() {
+                return p;
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        let proj_file = home.join(".config/agent-kernel/projects.json");
+        if let Ok(raw) = std::fs::read_to_string(&proj_file) {
+            if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                for item in list {
+                    let p = PathBuf::from(item);
+                    if p.is_dir() {
+                        return p;
+                    }
+                }
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
 fn ensure_backend_server(owned_child: &Arc<Mutex<Option<Child>>>) {
     if port_is_reachable(CONTROL_PORT) {
         return;
     }
     let bin = find_agent_kernel_bin();
-    let repo = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let repo = resolve_initial_repo();
     if let Ok(child) = Command::new(bin)
         .arg("ui")
         .arg("--repo")
@@ -211,27 +237,27 @@ fn main() {
     let event_loop = builder.build();
 
     #[cfg(target_os = "macos")]
-    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    event_loop.set_activation_policy(ActivationPolicy::Regular);
 
     let proxy = event_loop.create_proxy();
 
     let (lbl_toggle, lbl_preview, lbl_reload, lbl_quit, win_title, init_tip) = if is_zh {
         (
-            "显示 / 隐藏任务控制台",
-            format!("打开隔离预览 ({PREVIEW_PORT})"),
-            "刷新控制台",
-            "退出 agent-kernel HUD",
-            "agent-kernel 任务控制台",
-            "agent-kernel 任务控制台",
+            "显示 / 隐藏 Agent Kernel Studio",
+            format!("在浏览器中打开实时预览 ({PREVIEW_PORT})"),
+            "刷新工作区",
+            "退出 Agent Kernel Studio",
+            "Agent Kernel Studio",
+            "Agent Kernel Studio — 本地多角色 AI 创作台",
         )
     } else {
         (
-            "Toggle Mission Control",
-            format!("Open Isolated Preview ({PREVIEW_PORT})"),
-            "Reload Panel",
-            "Quit agent-kernel HUD",
-            "agent-kernel Mission Control",
-            "agent-kernel Mission Control",
+            "Toggle Agent Kernel Studio",
+            format!("Open Live Preview in Browser ({PREVIEW_PORT})"),
+            "Reload Studio",
+            "Quit Agent Kernel Studio",
+            "Agent Kernel Studio",
+            "Agent Kernel Studio — Multi-Role AI Workspace",
         )
     };
 
@@ -278,10 +304,10 @@ fn main() {
 
     let window = WindowBuilder::new()
         .with_title(win_title)
-        .with_inner_size(LogicalSize::new(760.0, 620.0))
-        .with_visible(false)
+        .with_inner_size(LogicalSize::new(1280.0, 840.0))
+        .with_visible(true)
         .build(&event_loop)
-        .expect("create HUD floating window");
+        .expect("create Studio desktop window");
 
     let webview = WebViewBuilder::new()
         .with_url(CONTROL_URL)

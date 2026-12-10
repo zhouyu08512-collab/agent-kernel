@@ -14,6 +14,12 @@ use crate::quota::{QuotaLedger, SlotSnapshot};
 use crate::setup::{list_registered_projects, register_project};
 use crate::store::sqlite::{ControlCommandRecord, GateStatus, SqliteStore, TaskGateRecord};
 use crate::store::KernelStore;
+use crate::studio::{
+    append_chat_message, clear_chat_history, delete_bot, execute_studio_chat_turn,
+    list_workspace_files, load_bots, load_chat_history, read_workspace_file, save_bot,
+    save_uploaded_attachment, undo_to_checkpoint, ChatMessage, RoleBot, StudioRunMap,
+    StudioRunState,
+};
 use crate::telemetry::{propose_evolutions, EvolutionProposal};
 
 /// Returns `true` when `AGENT_KERNEL_LANG` or OS locale environment indicates Chinese (`zh*`).
@@ -454,6 +460,10 @@ fn content_type_for_path(path: &str) -> &'static str {
         "image/png"
     } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
         "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
     } else if lower.ends_with(".md") || lower.ends_with(".txt") {
         "text/plain; charset=utf-8"
     } else {
@@ -512,19 +522,30 @@ async fn git_list_preview_files(repo: &Path, git_ref: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_forbidden_preview_rel(rel: &str) -> bool {
+    rel == ".git"
+        || rel.starts_with(".git/")
+        || rel.ends_with(".db")
+        || rel.ends_with(".db-wal")
+        || rel.ends_with(".db-shm")
+        || rel.ends_with(".env")
+        || rel.contains("/.env")
+}
+
 async fn handle_preview_connection(
     mut stream: TcpStream,
     repo: PathBuf,
     explicit_ref: Option<String>,
+    control_port: u16,
 ) {
     let Some(req) = read_http_request(&mut stream).await else {
         return;
     };
+    let csp_val = format!(
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; frame-ancestors http://127.0.0.1:{control_port};"
+    );
     let csp_headers = [
-        (
-            "Content-Security-Policy",
-            "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; frame-ancestors 'none';",
-        ),
+        ("Content-Security-Policy", csp_val.as_str()),
         ("X-Content-Type-Options", "nosniff"),
     ];
 
@@ -554,9 +575,22 @@ async fn handle_preview_connection(
 
     let git_ref = resolve_preview_git_ref(&repo, explicit_ref.as_deref()).await;
     if req.path == "/" {
-        let files = git_list_preview_files(&repo, &git_ref).await;
+        let mut files = git_list_preview_files(&repo, &git_ref).await;
+        if explicit_ref.is_none() {
+            let live_ws = list_workspace_files(&repo);
+            for f in live_ws
+                .preview_html_files
+                .into_iter()
+                .chain(live_ws.doc_files)
+                .chain(live_ws.upload_files)
+            {
+                if !files.contains(&f) {
+                    files.push(f);
+                }
+            }
+        }
         let body_list = if files.is_empty() {
-            "<p style='color:#94a3b8'>No previewable HTML/SVG/PNG/MD files found in this ref yet / 当前引用中暂无可预览文件。</p>".to_string()
+            "<p style='color:#94a3b8'>No previewable HTML/SVG/PNG/MD files found yet / 暂无可预览产物，向 @设计师 发送想法即可实时生成。</p>".to_string()
         } else {
             let items: String = files
                 .iter()
@@ -572,7 +606,7 @@ async fn handle_preview_connection(
         let html = format!(
             "<!doctype html><html><head><meta charset='utf-8'><title>Isolated Artifact Preview ({git_ref})</title></head>\
              <body style='font-family:ui-sans-serif,system-ui,sans-serif;background:#0b0f17;color:#f1f5f9;padding:24px;max-width:860px;margin:auto'>\
-             <h2 style='margin-top:0'>Isolated Artifact Preview / 隔离产物只读预览 ({git_ref})</h2>{body_list}</body></html>"
+             <h2 style='margin-top:0'>Isolated Artifact Preview / 隔离产物只读预览 · Live Workspace ({git_ref})</h2>{body_list}</body></html>"
         );
         write_http_response(
             &mut stream,
@@ -596,10 +630,10 @@ async fn handle_preview_connection(
         .await;
         return;
     };
-    if rel.starts_with(".agent-kernel/review/") {
-        let review_root = repo.join(".agent-kernel").join("review");
+    if rel.starts_with(".agent-kernel/review/") || rel.starts_with(".agent-kernel/uploads/") {
+        let ak_root = repo.join(".agent-kernel");
         if let (Ok(canon_root), Ok(canon_file)) =
-            (review_root.canonicalize(), repo.join(&rel).canonicalize())
+            (ak_root.canonicalize(), repo.join(&rel).canonicalize())
         {
             if canon_file.starts_with(&canon_root) && canon_file.is_file() {
                 if let Ok(bytes) = tokio::fs::read(&canon_file).await {
@@ -620,10 +654,29 @@ async fn handle_preview_connection(
             "404 Not Found",
             "text/plain; charset=utf-8",
             &csp_headers,
-            b"Review artifact not found",
+            b"Artifact not found",
         )
         .await;
         return;
+    }
+    if explicit_ref.is_none() && !is_forbidden_preview_rel(&rel) {
+        if let (Ok(canon_repo), Ok(canon_file)) =
+            (repo.canonicalize(), repo.join(&rel).canonicalize())
+        {
+            if canon_file.starts_with(&canon_repo) && canon_file.is_file() {
+                if let Ok(bytes) = tokio::fs::read(&canon_file).await {
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        content_type_for_path(&rel),
+                        &csp_headers,
+                        &bytes,
+                    )
+                    .await;
+                    return;
+                }
+            }
+        }
     }
     let spec = format!("{git_ref}:{rel}");
     let out = Command::new("git")
@@ -2113,10 +2166,1334 @@ setInterval(refresh, 2500);
     )
 }
 
+#[derive(Deserialize)]
+struct StudioChatSendBody {
+    #[serde(default = "default_team_thread")]
+    thread_id: String,
+    text: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+}
+
+fn default_team_thread() -> String {
+    "team".to_string()
+}
+
+#[derive(Deserialize)]
+struct StudioUploadBody {
+    filename: String,
+    data_base64: String,
+}
+
+#[derive(Deserialize)]
+struct StudioUndoBody {
+    checkpoint_sha: String,
+}
+
+#[derive(Deserialize)]
+struct StudioBotDeleteBody {
+    id: String,
+}
+
+fn render_studio_html(preview_port: u16, control_token: &str) -> String {
+    let tok_json = serde_json::to_string(control_token).unwrap_or_else(|_| "\"\"".to_string());
+    let boot = format!(
+        "<script>window.__AK_STUDIO = {{ previewOrigin: \"http://127.0.0.1:{preview_port}\", token: {tok_json} }};</script>"
+    );
+    STUDIO_HTML_TEMPLATE.replace("<!--__AK_BOOT__-->", &boot)
+}
+
+const STUDIO_HTML_TEMPLATE: &str = r##"<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script>
+try {
+  document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark";
+} catch (_) {}
+</script>
+<!--__AK_BOOT__-->
+<title>Agent Kernel Studio</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg-light: #f3f4f8;
+    --bg-dark: #0e1015;
+    --surface-light: #ffffff;
+    --surface-dark: #161922;
+    --surface2-light: #f8f9fc;
+    --surface2-dark: #1e2330;
+    --text-light: #111827;
+    --text-dark: #f3f4f6;
+    --muted-light: #5f6777;
+    --muted-dark: #9ca3af;
+    --border-light: rgba(17, 24, 39, 0.09);
+    --border-dark: rgba(255, 255, 255, 0.10);
+    --accent-light: #0a66e8;
+    --accent-dark: #4da3ff;
+    --green-light: #137a36;
+    --green-dark: #34d399;
+    --amber-light: #b45309;
+    --amber-dark: #fbbf24;
+    --red-light: #c81e1e;
+    --red-dark: #f87171;
+    --track-light: rgba(17, 24, 39, 0.08);
+    --track-dark: rgba(255, 255, 255, 0.12);
+
+    --bg: light-dark(var(--bg-light), var(--bg-dark));
+    --surface: light-dark(var(--surface-light), var(--surface-dark));
+    --surface2: light-dark(var(--surface2-light), var(--surface2-dark));
+    --text: light-dark(var(--text-light), var(--text-dark));
+    --muted: light-dark(var(--muted-light), var(--muted-dark));
+    --border: light-dark(var(--border-light), var(--border-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --green: light-dark(var(--green-light), var(--green-dark));
+    --amber: light-dark(var(--amber-light), var(--amber-dark));
+    --red: light-dark(var(--red-light), var(--red-dark));
+    --track: light-dark(var(--track-light), var(--track-dark));
+    --scroll-thumb: light-dark(#9ca3af, #4b5563);
+
+    color-scheme: light dark;
+    accent-color: var(--accent);
+    scrollbar-color: var(--scroll-thumb) transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  }
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+  :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.5; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button {
+    cursor: pointer;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    padding: 5px 10px;
+    font-weight: 500;
+  }
+  button:hover { filter: brightness(0.97); }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+    outline: 2.5px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .studio-shell {
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 248px minmax(360px, 1fr) minmax(380px, 46%);
+    overflow: hidden;
+  }
+  @media (max-width: 1040px) {
+    .studio-shell { grid-template-columns: 220px minmax(0, 1fr); }
+    .right-stage { display: none; }
+  }
+
+  /* Left Sidebar */
+  .sidebar {
+    background: var(--surface2);
+    border-inline-end: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .brand-row {
+    padding: 12px 12px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .brand-title { font-weight: 700; font-size: 14px; letter-spacing: -0.01em; }
+  .proj-box { padding: 0 10px 10px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+  .proj-row { display: flex; gap: 5px; }
+  .proj-row select {
+    flex: 1;
+    min-width: 0;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .bots-scroll { flex: 1; overflow-y: auto; padding: 10px 8px; display: flex; flex-direction: column; gap: 3px; }
+  .nav-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 6px; font-size: 11px; font-weight: 700; color: var(--muted);
+    letter-spacing: 0.03em; text-transform: uppercase;
+  }
+  .bot-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 8px; border-radius: 10px;
+    border: 1px solid transparent; cursor: pointer;
+    background: transparent; width: 100%; text-align: left;
+  }
+  .bot-item:hover { background: color-mix(in srgb, var(--surface) 75%, transparent); }
+  .bot-item.active {
+    background: var(--surface);
+    border-color: var(--border);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  }
+  .bot-avatar {
+    width: 28px; height: 28px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--surface2); border: 1px solid var(--border);
+    font-size: 15px; flex-shrink: 0;
+  }
+  .bot-meta { min-width: 0; flex: 1; }
+  .bot-name-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .bot-name { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bot-slot-tag {
+    font-size: 10px; color: var(--muted);
+    background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 999px; padding: 0 5px; flex-shrink: 0;
+  }
+  .bot-tagline { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bot-edit-btn {
+    border: none; background: transparent; padding: 3px 5px; color: var(--muted);
+    opacity: 0.65; font-size: 12px;
+  }
+  .bot-edit-btn:hover { opacity: 1; color: var(--accent); }
+
+  .quota-footer {
+    border-top: 1px solid var(--border);
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: color-mix(in srgb, var(--surface) 70%, var(--surface2));
+  }
+  .quota-line { display: flex; justify-content: space-between; align-items: center; font-size: 11px; }
+  .q-good { color: var(--green); font-weight: 600; }
+  .q-warn { color: var(--amber); font-weight: 600; }
+  .q-bad { color: var(--red); font-weight: 600; }
+
+  /* Center Chat Stage */
+  .chat-stage {
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+  }
+  .chat-header {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .chat-header-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .chat-title { font-size: 14px; font-weight: 700; }
+  .chat-sub { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+
+  .messages-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .empty-chat {
+    margin: auto;
+    max-width: 440px;
+    text-align: center;
+    padding: 20px;
+    border-radius: 14px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+  }
+  .quick-prompts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+  .quick-chip {
+    font-size: 11.5px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border); padding: 4px 10px;
+  }
+
+  .msg-row { display: flex; gap: 9px; align-items: flex-start; max-width: 92%; }
+  .msg-row.user { align-self: flex-end; flex-direction: row-reverse; }
+  .msg-bubble {
+    padding: 9px 13px;
+    border-radius: 14px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    min-width: 0;
+    word-break: break-word;
+  }
+  .msg-row.user .msg-bubble {
+    background: color-mix(in srgb, var(--accent) 13%, var(--surface));
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  .msg-row.system .msg-bubble {
+    background: color-mix(in srgb, var(--amber) 11%, var(--surface));
+    border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+  }
+  .msg-sender { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; }
+  .msg-md { font-size: 13px; }
+  .msg-md p { margin: 0 0 6px; }
+  .msg-md p:last-child { margin-bottom: 0; }
+  .msg-md pre {
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    margin: 6px 0;
+  }
+  .msg-md code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    padding: 1px 4px;
+    border-radius: 4px;
+  }
+  .msg-footer {
+    margin-top: 7px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .file-chip-btn {
+    font-size: 11px; padding: 2px 7px; border-radius: 6px;
+    background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+    color: var(--accent); border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .attach-thumb {
+    max-width: 140px; max-height: 90px; border-radius: 8px;
+    border: 1px solid var(--border); object-fit: cover; margin-top: 6px;
+  }
+
+  .working-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface2));
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .composer {
+    border-top: 1px solid var(--border);
+    padding: 10px 14px 12px;
+    background: var(--surface2);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .mention-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+  .mention-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--surface); }
+  .attach-strip { display: none; flex-wrap: wrap; gap: 6px; }
+  .attach-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .composer-row { display: flex; gap: 8px; align-items: flex-end; }
+  .composer-row textarea {
+    flex: 1; min-height: 44px; max-height: 160px; resize: vertical;
+    border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); padding: 8px 10px; line-height: 1.45;
+  }
+  .btn-send { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 8px 14px; }
+
+  /* Right Live Workspace Stage */
+  .right-stage {
+    border-inline-start: 1px solid var(--border);
+    background: var(--surface2);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .stage-topbar {
+    padding: 8px 12px 0;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .tablist { display: flex; overflow-x: auto; gap: 2px; }
+  .tablist [role="tab"] {
+    flex: none; position: relative; border: none; border-radius: 8px 8px 0 0;
+    background: transparent; color: var(--muted); padding: 7px 11px; font-size: 12.5px; white-space: nowrap;
+  }
+  .tablist [role="tab"][aria-selected="true"] { color: var(--accent); }
+  .tablist [role="tab"][aria-selected="true"]::after {
+    content: ""; position: absolute; inset: auto 8px 0; border-block-end: 3px solid var(--accent);
+  }
+  .panels-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .panels-grid > [role="tabpanel"] { grid-area: 1 / 1; min-height: 0; }
+  .panel-inner { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .preview-toolbar {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex; gap: 6px; align-items: center;
+    background: var(--surface);
+  }
+  .preview-toolbar select {
+    flex: 1; min-width: 0; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--surface2); padding: 4px 8px; font-size: 12px;
+  }
+  .preview-frame {
+    flex: 1; width: 100%; border: none; background: #0d1016;
+  }
+  .docs-split {
+    flex: 1; display: grid; grid-template-columns: 185px minmax(0, 1fr); min-height: 0;
+  }
+  .docs-list {
+    border-inline-end: 1px solid var(--border); overflow-y: auto;
+    padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .doc-btn {
+    text-align: left; border: none; background: transparent; border-radius: 7px;
+    padding: 6px 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .doc-btn.active { background: var(--surface); color: var(--accent); font-weight: 600; }
+  .doc-viewer { overflow-y: auto; padding: 14px 16px; background: var(--surface); font-size: 12.5px; }
+  .doc-viewer h1, .doc-viewer h2, .doc-viewer h3 { margin: 12px 0 6px; line-height: 1.3; }
+  .doc-viewer table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 11.5px; }
+  .doc-viewer th, .doc-viewer td { border: 1px solid var(--border); padding: 5px 7px; text-align: left; }
+
+  /* Native Modal Dialogs */
+  dialog {
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; max-width: 480px; width: calc(100% - 32px);
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.25);
+  }
+  dialog:modal { overscroll-behavior: contain; }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hidden; overscroll-behavior: contain; }
+  .form-grid { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+  .form-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-weight: 600; }
+  .form-grid input, .form-grid select, .form-grid textarea {
+    border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); padding: 6px 9px; font-weight: 400;
+  }
+  .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+  .toast {
+    position: fixed; right: 16px; bottom: 16px; z-index: 60;
+    background: var(--text); color: var(--surface);
+    padding: 8px 13px; border-radius: 10px; font-size: 12px; display: none;
+  }
+</style>
+</head>
+<body>
+
+<div class="studio-shell">
+  <!-- LEFT: Projects + Role Bots + Live Quota -->
+  <aside class="sidebar">
+    <div class="brand-row">
+      <span class="brand-title">Agent Kernel Studio</span>
+      <div style="display:flex;gap:4px">
+        <button type="button" onclick="toggleTheme()" title="浅色/深色">☀</button>
+        <a href="/console" style="text-decoration:none"><button type="button" title="Swarm Batch Console">⚙</button></a>
+      </div>
+    </div>
+
+    <div class="proj-box">
+      <div class="proj-row">
+        <select id="repoSelect" onchange="switchRepo(this.value)" aria-label="Workspace Repository"></select>
+        <button type="button" onclick="openAddRepoDialog()" title="添加本地项目路径">+</button>
+      </div>
+    </div>
+
+    <div class="bots-scroll">
+      <div class="nav-section-head">
+        <span>协作群聊 · Team Room</span>
+      </div>
+      <button type="button" class="bot-item active" id="botBtn-team" onclick="selectThread('team')">
+        <span class="bot-avatar">👥</span>
+        <div class="bot-meta">
+          <div class="bot-name-row"><span class="bot-name">多角色协作群</span><span class="bot-slot-tag">@点名</span></div>
+          <div class="bot-tagline">同一工作区里多个角色接力协同</div>
+        </div>
+      </button>
+
+      <div class="nav-section-head" style="margin-top:8px">
+        <span>角色团队 · Role Bots</span>
+        <button type="button" style="padding:1px 7px;font-size:11px" onclick="openBotEditor(null)">+ 新建</button>
+      </div>
+      <div id="botsListHost"></div>
+    </div>
+
+    <div class="quota-footer" id="quotaFooter">
+      <div class="quota-line"><span class="muted">同步配额中...</span></div>
+    </div>
+  </aside>
+
+  <!-- CENTER: Conversation with Role Bots -->
+  <section class="chat-stage">
+    <header class="chat-header">
+      <div class="chat-header-left">
+        <span class="bot-avatar" id="hdrAvatar">👥</span>
+        <div style="min-width:0">
+          <div class="chat-title" id="hdrTitle">多角色协作群 (Team Room)</div>
+          <div class="chat-sub" id="hdrSub">共享同一个本地项目与预览画面 · 支持 @调研官 @架构师 @设计师 @工程师 @验收官</div>
+        </div>
+      </div>
+      <div class="chat-actions">
+        <button type="button" onclick="openBotEditor(currentThread === 'team' ? null : currentThread)" id="hdrConfigBtn" style="display:none">人设 / 模型</button>
+        <button type="button" onclick="clearCurrentChat()">清空会话</button>
+      </div>
+    </header>
+
+    <div class="messages-scroll" id="messagesHost"></div>
+
+    <div class="working-bar" id="workingBar">
+      <span id="workingText">角色正在思考并操作本地工作区...</span>
+      <span class="mono">Ctrl/Cmd+Enter 发送</span>
+    </div>
+
+    <div class="composer" id="composerDrop">
+      <div class="mention-bar" id="mentionBar"></div>
+      <div class="attach-strip" id="attachStrip"></div>
+      <div class="composer-row">
+        <input type="file" id="filePicker" accept="image/*,.md,.txt,.json,.toml" style="display:none" onchange="handlePickedFiles(this.files)">
+        <button type="button" onclick="document.getElementById('filePicker').click()" title="上传参考图 / 文档">📎 参考图</button>
+        <textarea id="chatInput" placeholder="直接对当前角色说想法，或拖拽/粘贴参考截图进来（在群聊中可用 @设计师 @工程师 指派）..."></textarea>
+        <button type="button" class="btn-send" onclick="sendChat()">发送</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: Real Live Product Preview & Readable Docs -->
+  <aside class="right-stage">
+    <div class="stage-topbar">
+      <div class="tablist" role="tablist" aria-label="Workspace Stage">
+        <button type="button" role="tab" id="rtab-preview" aria-selected="true" tabindex="0" data-panel="rpanel-preview">实时成品预览</button>
+        <button type="button" role="tab" id="rtab-docs" aria-selected="false" tabindex="-1" data-panel="rpanel-docs">文档与改动</button>
+      </div>
+      <span class="mono muted" id="dirtyBadge">clean</span>
+    </div>
+
+    <div class="panels-grid">
+      <div role="tabpanel" id="rpanel-preview" aria-labelledby="rtab-preview" tabindex="0">
+        <div class="panel-inner">
+          <div class="preview-toolbar">
+            <select id="previewSelect" onchange="loadSelectedPreview()" aria-label="Preview file"></select>
+            <button type="button" onclick="loadSelectedPreview(true)">↻ 刷新</button>
+            <a id="previewExtLink" href="#" target="_blank" rel="noopener"><button type="button">↗</button></a>
+          </div>
+          <iframe class="preview-frame" id="previewIframe" title="Live Workspace Preview" sandbox="allow-scripts allow-forms allow-modals"></iframe>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="rpanel-docs" aria-labelledby="rtab-docs" hidden="until-found">
+        <div class="panel-inner">
+          <div class="docs-split">
+            <div class="docs-list" id="docsListHost"></div>
+            <div class="doc-viewer" id="docViewerHost">
+              <div class="muted">点击左侧任意 .md 文档或修改文件直接阅读。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Native Dialog: Create/Edit Role Bot -->
+<dialog id="botDialog" aria-labelledby="botDialogTitle">
+  <h3 id="botDialogTitle" style="margin:0">配置角色机器人</h3>
+  <form method="dialog" class="form-grid" id="botForm">
+    <div style="display:grid;grid-template-columns:72px 1fr 1fr;gap:8px">
+      <label>图标<input id="fAvatar" value="🤖" required></label>
+      <label>角色 ID<input id="fId" placeholder="pm-bot" required></label>
+      <label>显示名称<input id="fName" placeholder="产品经理" required></label>
+    </div>
+    <label>一句话定位<input id="fTagline" placeholder="聚焦用户场景与核心体验边界"></label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <label>工作权限
+        <select id="fKind">
+          <option value="investigate">只读调研 (Read-only Research)</option>
+          <option value="verifier_design">只读架构 (Architecture)</option>
+          <option value="implement">读写开发/设计 (Workspace Write)</option>
+          <option value="semantic_review">独立验收挑刺 (Critic Review)</option>
+        </select>
+      </label>
+      <label>优先账号/供应商
+        <select id="fSlot">
+          <option value="auto">自动选择最健康有额度账号</option>
+          <option value="antigravity-local">Antigravity 本地账号</option>
+          <option value="codex-local">Codex 本地账号</option>
+          <option value="gemini-cloud">Gemini Cloud API</option>
+        </select>
+      </label>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+      <label>指定模型型号（可选）<input id="fModel" placeholder="如 gemini-4-neon-high / gpt-6.2-sol"></label>
+      <label>思考档位
+        <select id="fEffort">
+          <option value="">默认</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="xhigh">xhigh</option>
+        </select>
+      </label>
+    </div>
+    <label>角色人设与工作准则 (Persona Prompt)
+      <textarea id="fPersona" rows="4" required></textarea>
+    </label>
+    <div class="dialog-foot">
+      <button type="button" id="btnDeleteBot" style="margin-right:auto;color:var(--red);display:none" onclick="deleteEditingBot()">删除角色</button>
+      <button type="submit" value="cancel" autofocus>取消</button>
+      <button type="submit" value="save" class="btn-send">保存配置</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Native Dialog: Add Local Repo Path -->
+<dialog id="repoDialog" aria-labelledby="repoDialogTitle">
+  <h3 id="repoDialogTitle" style="margin:0">打开或绑定本地项目目录</h3>
+  <form method="dialog" class="form-grid">
+    <label>本机文件夹绝对路径
+      <input id="fNewRepoPath" placeholder="/Users/zhou/Documents/AGYGemini_CodePrj/cutkernel">
+    </label>
+    <div class="dialog-foot">
+      <button type="submit" value="cancel" autofocus>取消</button>
+      <button type="submit" value="open" class="btn-send">切换工作区</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toastEl"></div>
+
+<script>
+const BOOT = window.__AK_STUDIO || { previewOrigin: "http://127.0.0.1:17421", token: "" };
+let bots = [];
+let currentThread = "team";
+let pendingAttachments = [];
+let lastMsgCount = -1;
+let wasRunning = false;
+let currentDocPath = "";
+
+function showToast(msg) {
+  const el = document.getElementById("toastEl");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 2600);
+}
+
+/* Dark mode toggle per modern-web-guidance */
+function sysDark() { return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
+function effScheme() {
+  const c = document.querySelector('meta[name="color-scheme"]').content;
+  return (c === "light" || c === "dark") ? c : (sysDark() ? "dark" : "light");
+}
+function toggleTheme() {
+  const target = effScheme() === "dark" ? "light" : "dark";
+  const same = (target === "dark" && sysDark()) || (target === "light" && !sysDark());
+  try { same ? localStorage.removeItem("color-scheme") : localStorage.setItem("color-scheme", target); } catch (_) {}
+  document.querySelector('meta[name="color-scheme"]').content = same ? "light dark" : target;
+}
+window.addEventListener("storage", (e) => {
+  if (e.key === "color-scheme") document.querySelector('meta[name="color-scheme"]').content = e.newValue ?? "light dark";
+});
+
+/* Accessible Right Stage Tabs */
+const tabBtns = Array.from(document.querySelectorAll('.tablist [role="tab"]'));
+const tabPanels = Array.from(document.querySelectorAll('.panels-grid [role="tabpanel"]'));
+function selectTab(btn) {
+  tabBtns.forEach((b) => {
+    const on = b === btn;
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+  });
+  const pid = btn.getAttribute("data-panel");
+  tabPanels.forEach((p) => {
+    if (p.id === pid) { p.removeAttribute("hidden"); p.tabIndex = 0; }
+    else { p.setAttribute("hidden", "until-found"); p.removeAttribute("tabindex"); }
+  });
+}
+tabBtns.forEach((b, i) => {
+  b.addEventListener("click", () => selectTab(b));
+  b.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowRight") { const n = tabBtns[(i + 1) % tabBtns.length]; selectTab(n); n.focus(); }
+    else if (e.key === "ArrowLeft") { const p = tabBtns[(i - 1 + tabBtns.length) % tabBtns.length]; selectTab(p); p.focus(); }
+  });
+});
+tabPanels.forEach((p) => p.addEventListener("beforematch", () => {
+  const t = tabBtns.find((b) => b.getAttribute("data-panel") === p.id);
+  if (t) selectTab(t);
+}));
+
+/* Safe Markdown -> DOM renderer (no innerHTML injection) */
+function renderMarkdownSafe(text, container) {
+  container.replaceChildren();
+  const lines = String(text || "").split(/\r?\n/);
+  let inCode = false, codeLines = [];
+  let listEl = null;
+
+  function flushList() { listEl = null; }
+  function renderInline(parent, raw) {
+    const parts = raw.split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+        const c = document.createElement("code");
+        c.textContent = part.slice(1, -1);
+        parent.appendChild(c);
+      } else if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
+        const b = document.createElement("strong");
+        b.textContent = part.slice(2, -2);
+        parent.appendChild(b);
+      } else {
+        parent.appendChild(document.createTextNode(part));
+      }
+    }
+  }
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      flushList();
+      if (!inCode) { inCode = true; codeLines = []; }
+      else {
+        const pre = document.createElement("pre");
+        pre.textContent = codeLines.join("\n");
+        container.appendChild(pre);
+        inCode = false;
+      }
+      continue;
+    }
+    if (inCode) { codeLines.push(line); continue; }
+    if (!line.trim()) { flushList(); continue; }
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (hMatch) {
+      flushList();
+      const h = document.createElement("h" + hMatch[1].length);
+      renderInline(h, hMatch[2]);
+      container.appendChild(h);
+      continue;
+    }
+    const liMatch = /^[-*]\s+(.+)$/.exec(line.trim());
+    if (liMatch) {
+      if (!listEl) { listEl = document.createElement("ul"); listEl.style.margin = "4px 0"; listEl.style.paddingLeft = "18px"; container.appendChild(listEl); }
+      const li = document.createElement("li");
+      renderInline(li, liMatch[1]);
+      listEl.appendChild(li);
+      continue;
+    }
+    flushList();
+    const p = document.createElement("p");
+    renderInline(p, line);
+    container.appendChild(p);
+  }
+  if (inCode && codeLines.length) {
+    const pre = document.createElement("pre");
+    pre.textContent = codeLines.join("\n");
+    container.appendChild(pre);
+  }
+}
+
+async function apiPost(path, payload) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Kernel-Control-Token": BOOT.token },
+    body: JSON.stringify(payload)
+  });
+  return res;
+}
+
+async function refreshStudioMeta() {
+  const [rBots, rFiles] = await Promise.all([
+    fetch("/api/studio/bots"),
+    fetch("/api/studio/files")
+  ]);
+  const dBots = await rBots.json();
+  const dFiles = await rFiles.json();
+
+  bots = dBots.bots || [];
+  renderBotsSidebar();
+  renderMentionChips();
+  renderQuotaFooter(dBots.snapshots || []);
+  renderRepoSelect(dBots.projects || [], dBots.active_repo);
+  renderFilesStage(dFiles);
+}
+
+function renderRepoSelect(projects, active) {
+  const sel = document.getElementById("repoSelect");
+  if (!projects.includes(active)) projects.unshift(active);
+  sel.replaceChildren();
+  for (const p of projects) {
+    const opt = document.createElement("option");
+    opt.value = p;
+    opt.textContent = p.split(/[\\/]/).filter(Boolean).pop() || p;
+    opt.selected = p === active;
+    sel.appendChild(opt);
+  }
+}
+
+function renderBotsSidebar() {
+  const host = document.getElementById("botsListHost");
+  host.replaceChildren();
+  for (const b of bots) {
+    const wrap = document.createElement("div");
+    wrap.className = "bot-item" + (currentThread === b.id ? " active" : "");
+    wrap.onclick = () => selectThread(b.id);
+
+    const av = document.createElement("span");
+    av.className = "bot-avatar";
+    av.textContent = b.avatar;
+
+    const meta = document.createElement("div");
+    meta.className = "bot-meta";
+    const top = document.createElement("div");
+    top.className = "bot-name-row";
+    const nm = document.createElement("span");
+    nm.className = "bot-name";
+    nm.textContent = b.name;
+    const tag = document.createElement("span");
+    tag.className = "bot-slot-tag";
+    const slotShort = (b.preferred_slot || "auto").replace("-local", "").replace("-cloud", "");
+    tag.textContent = b.model ? b.model : slotShort;
+    top.append(nm, tag);
+
+    const sub = document.createElement("div");
+    sub.className = "bot-tagline";
+    sub.textContent = b.tagline;
+    meta.append(top, sub);
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "bot-edit-btn";
+    editBtn.textContent = "⚙";
+    editBtn.title = "设置人设与绑定模型";
+    editBtn.onclick = (e) => { e.stopPropagation(); openBotEditor(b.id); };
+
+    wrap.append(av, meta, editBtn);
+    host.appendChild(wrap);
+  }
+  document.getElementById("botBtn-team").className = "bot-item" + (currentThread === "team" ? " active" : "");
+}
+
+function renderMentionChips() {
+  const bar = document.getElementById("mentionBar");
+  bar.replaceChildren();
+  if (currentThread === "team") {
+    const lbl = document.createElement("span");
+    lbl.className = "muted";
+    lbl.style.fontSize = "11px";
+    lbl.textContent = "指派角色：";
+    bar.appendChild(lbl);
+    for (const b of bots) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "mention-chip";
+      chip.textContent = `@${b.name}`;
+      chip.onclick = () => {
+        const ta = document.getElementById("chatInput");
+        ta.value = `@${b.name} ` + ta.value;
+        ta.focus();
+      };
+      bar.appendChild(chip);
+    }
+  }
+}
+
+function renderQuotaFooter(snaps) {
+  const foot = document.getElementById("quotaFooter");
+  foot.replaceChildren();
+  if (!snaps.length) {
+    const d = document.createElement("div");
+    d.className = "muted";
+    d.style.fontSize = "11px";
+    d.textContent = "运行一次对话或 doctor --fix 同步真实额度";
+    foot.appendChild(d);
+    return;
+  }
+  for (const s of snaps) {
+    const slot = s.slot || {};
+    const lq = s.live_quota || {};
+    const hr = s.headroom_pct ?? 100;
+    const p5 = lq.primary_remaining_pct ?? hr;
+    const pw = lq.secondary_remaining_pct ?? hr;
+    const row = document.createElement("div");
+    row.className = "quota-line";
+    const left = document.createElement("span");
+    left.textContent = slot.slot_id || "-";
+    const right = document.createElement("span");
+    right.className = "mono " + (hr >= 40 ? "q-good" : hr >= 15 ? "q-warn" : "q-bad");
+    right.textContent = `5h ${p5}% · 周 ${pw}%`;
+    row.append(left, right);
+    foot.appendChild(row);
+  }
+}
+
+function renderFilesStage(files) {
+  const htmls = files.preview_html_files || [];
+  const docs = files.doc_files || [];
+  const dirty = files.recent_changed || [];
+
+  const badge = document.getElementById("dirtyBadge");
+  badge.textContent = dirty.length ? `${dirty.length} 个未提交改动` : "workspace clean";
+
+  const sel = document.getElementById("previewSelect");
+  const prevChoice = sel.value;
+  sel.replaceChildren();
+  if (!htmls.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "(暂无 HTML 页面，可让 @设计师 生成或访问预览根目录)";
+    sel.appendChild(opt);
+  } else {
+    for (const h of htmls) {
+      const opt = document.createElement("option");
+      opt.value = h;
+      opt.textContent = h;
+      sel.appendChild(opt);
+    }
+    if (prevChoice && htmls.includes(prevChoice)) sel.value = prevChoice;
+    else sel.value = htmls[0];
+  }
+  if (!document.getElementById("previewIframe").src || prevChoice !== sel.value) {
+    loadSelectedPreview(false);
+  }
+
+  const docsHost = document.getElementById("docsListHost");
+  docsHost.replaceChildren();
+  const allReadable = [...new Set([...dirty, ...docs])];
+  for (const f of allReadable) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "doc-btn mono" + (f === currentDocPath ? " active" : "");
+    btn.textContent = (dirty.includes(f) ? "● " : "") + f;
+    btn.title = f;
+    btn.onclick = () => openDoc(f);
+    docsHost.appendChild(btn);
+  }
+}
+
+function loadSelectedPreview(forceReload) {
+  const sel = document.getElementById("previewSelect");
+  const path = sel ? sel.value : "";
+  const url = path ? `${BOOT.previewOrigin}/${encodeURI(path)}` : `${BOOT.previewOrigin}/`;
+  const frame = document.getElementById("previewIframe");
+  const ext = document.getElementById("previewExtLink");
+  ext.href = url;
+  if (forceReload || frame.dataset.curUrl !== url) {
+    frame.dataset.curUrl = url;
+    frame.src = forceReload ? `${url}?t=${Date.now()}` : url;
+  }
+}
+
+async function openDoc(relPath) {
+  currentDocPath = relPath;
+  selectTab(document.getElementById("rtab-docs"));
+  const res = await fetch(`/api/studio/file?path=${encodeURIComponent(relPath)}`);
+  const d = await res.json();
+  const host = document.getElementById("docViewerHost");
+  if (!res.ok) {
+    host.textContent = d.error || "无法读取文件";
+    return;
+  }
+  if (relPath.toLowerCase().endsWith(".md")) {
+    renderMarkdownSafe(d.content || "", host);
+  } else {
+    const pre = document.createElement("pre");
+    pre.className = "mono";
+    pre.textContent = d.content || "";
+    host.replaceChildren(pre);
+  }
+  document.querySelectorAll(".doc-btn").forEach((b) => {
+    b.classList.toggle("active", b.title === relPath);
+  });
+}
+
+function selectThread(tid) {
+  currentThread = tid;
+  lastMsgCount = -1;
+  const bot = bots.find((b) => b.id === tid);
+  if (tid === "team" || !bot) {
+    document.getElementById("hdrAvatar").textContent = "👥";
+    document.getElementById("hdrTitle").textContent = "多角色协作群 (Team Room)";
+    document.getElementById("hdrSub").textContent = "共享同一个本地项目与预览画面 · 支持 @调研官 @架构师 @设计师 @工程师 @验收官";
+    document.getElementById("hdrConfigBtn").style.display = "none";
+  } else {
+    document.getElementById("hdrAvatar").textContent = bot.avatar;
+    document.getElementById("hdrTitle").textContent = `${bot.name}`;
+    const slotTxt = bot.preferred_slot || "auto";
+    document.getElementById("hdrSub").textContent = `${bot.tagline} · 优先=${slotTxt}${bot.model ? " · 模型=" + bot.model : ""}`;
+    document.getElementById("hdrConfigBtn").style.display = "inline-block";
+  }
+  renderBotsSidebar();
+  renderMentionChips();
+  pollChat();
+}
+
+async function pollChat() {
+  try {
+    const res = await fetch(`/api/studio/chat?thread=${encodeURIComponent(currentThread)}`);
+    const d = await res.json();
+    const msgs = d.messages || [];
+    const rs = d.run_state || {};
+
+    const wb = document.getElementById("workingBar");
+    if (rs.running) {
+      wb.style.display = "flex";
+      document.getElementById("workingText").textContent = rs.status_line || "角色正在处理中...";
+      wasRunning = true;
+    } else {
+      wb.style.display = "none";
+      if (wasRunning) {
+        wasRunning = false;
+        refreshStudioMeta();
+        loadSelectedPreview(true);
+      }
+    }
+
+    if (msgs.length !== lastMsgCount) {
+      lastMsgCount = msgs.length;
+      renderMessages(msgs);
+    }
+  } catch (e) {}
+}
+
+function renderMessages(msgs) {
+  const host = document.getElementById("messagesHost");
+  host.replaceChildren();
+  if (!msgs.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-chat";
+    const h = document.createElement("div");
+    h.style.fontWeight = "700";
+    h.style.fontSize = "14px";
+    h.textContent = currentThread === "team" ? "欢迎来到多角色协作群" : "开始与该角色直接协作";
+    const p = document.createElement("div");
+    p.className = "muted";
+    p.style.marginTop = "4px";
+    p.textContent = "在下方直接对话或拖入参考截图。所有角色共享当前本地代码库，多账号额度不足时自动切换衔接。";
+    const qp = document.createElement("div");
+    qp.className = "quick-prompts";
+    for (const sample of [
+      "@调研官 @架构师 先帮我梳理当前项目的清晰功能方案与目录架构",
+      "@设计师 根据我的要求重做一版可直接操作的真实原型，并在右侧实时预览",
+      "@工程师 修复核心问题并跑通本地测试",
+      "@验收官 检查刚才的改动有没有明显 bug"
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "quick-chip";
+      btn.textContent = sample;
+      btn.onclick = () => {
+        document.getElementById("chatInput").value = sample;
+        document.getElementById("chatInput").focus();
+      };
+      qp.appendChild(btn);
+    }
+    empty.append(h, p, qp);
+    host.appendChild(empty);
+    return;
+  }
+
+  for (const m of msgs) {
+    const row = document.createElement("div");
+    row.className = `msg-row ${m.role}`;
+    const av = document.createElement("span");
+    av.className = "bot-avatar";
+    av.textContent = m.role === "user" ? "🧑" : (m.bot_avatar || "🤖");
+
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+    const sender = document.createElement("div");
+    sender.className = "msg-sender";
+    sender.textContent = m.role === "user" ? "你" : m.bot_name;
+    bubble.appendChild(sender);
+
+    const body = document.createElement("div");
+    body.className = "msg-md";
+    renderMarkdownSafe(m.text, body);
+    bubble.appendChild(body);
+
+    if (m.attachments && m.attachments.length) {
+      for (const att of m.attachments) {
+        if (/\.(png|jpg|jpeg|webp|gif)$/i.test(att)) {
+          const img = document.createElement("img");
+          img.className = "attach-thumb";
+          img.src = `${BOOT.previewOrigin}/${encodeURI(att)}`;
+          img.alt = att;
+          bubble.appendChild(img);
+        } else {
+          const tag = document.createElement("div");
+          tag.className = "mono muted";
+          tag.textContent = `📎 ${att}`;
+          bubble.appendChild(tag);
+        }
+      }
+    }
+
+    if (m.slot_used || (m.changed_files && m.changed_files.length) || m.checkpoint_sha) {
+      const foot = document.createElement("div");
+      foot.className = "msg-footer";
+      if (m.slot_used) {
+        const badge = document.createElement("span");
+        badge.className = "mono";
+        const mdl = m.model_used ? ` · ${m.model_used}` : "";
+        const eff = m.effort_used ? ` (${m.effort_used})` : "";
+        const tok = m.tokens ? ` · ${m.tokens}t` : "";
+        badge.textContent = `${m.slot_used}${mdl}${eff}${tok}`;
+        foot.appendChild(badge);
+      }
+      for (const cf of (m.changed_files || [])) {
+        const fbtn = document.createElement("button");
+        fbtn.type = "button";
+        fbtn.className = "file-chip-btn mono";
+        fbtn.textContent = cf;
+        fbtn.onclick = () => {
+          if (/\.(html|htm)$/i.test(cf)) {
+            const sel = document.getElementById("previewSelect");
+            if (Array.from(sel.options).some((o) => o.value === cf)) { sel.value = cf; }
+            selectTab(document.getElementById("rtab-preview"));
+            loadSelectedPreview(true);
+          } else {
+            openDoc(cf);
+          }
+        };
+        foot.appendChild(fbtn);
+      }
+      if (m.checkpoint_sha) {
+        const ubtn = document.createElement("button");
+        ubtn.type = "button";
+        ubtn.style.marginLeft = "auto";
+        ubtn.style.fontSize = "11px";
+        ubtn.textContent = "↩ 撤销本次代码改动";
+        ubtn.onclick = () => undoCheckpoint(m.checkpoint_sha);
+        foot.appendChild(ubtn);
+      }
+      bubble.appendChild(foot);
+    }
+
+    row.append(av, bubble);
+    host.appendChild(row);
+  }
+  host.scrollTop = host.scrollHeight;
+}
+
+async function sendChat() {
+  const ta = document.getElementById("chatInput");
+  const text = ta.value.trim();
+  if (!text && !pendingAttachments.length) return;
+  ta.value = "";
+  const atts = [...pendingAttachments];
+  pendingAttachments = [];
+  renderAttachStrip();
+
+  const res = await apiPost("/api/studio/chat", {
+    thread_id: currentThread,
+    text: text || "请结合附带的参考截图分析并处理。",
+    attachments: atts
+  });
+  if (res.ok) {
+    pollChat();
+  } else {
+    showToast("发送失败，请检查控制鉴权或仓库状态");
+  }
+}
+
+async function clearCurrentChat() {
+  await apiPost("/api/studio/chat/clear", { thread_id: currentThread, text: "" });
+  lastMsgCount = -1;
+  pollChat();
+}
+
+async function undoCheckpoint(sha) {
+  if (!confirm(`确定回滚未提交的工作区改动到检查点 ${sha.slice(0, 7)} ？`)) return;
+  const res = await apiPost("/api/studio/undo", { checkpoint_sha: sha });
+  if (res.ok) {
+    showToast("已恢复到该轮执行前的项目状态");
+    refreshStudioMeta();
+    loadSelectedPreview(true);
+  } else {
+    showToast("回滚失败");
+  }
+}
+
+/* Upload drag/drop & paste screenshots */
+function renderAttachStrip() {
+  const strip = document.getElementById("attachStrip");
+  strip.replaceChildren();
+  strip.style.display = pendingAttachments.length ? "flex" : "none";
+  pendingAttachments.forEach((p, idx) => {
+    const pill = document.createElement("span");
+    pill.className = "attach-pill mono";
+    const span = document.createElement("span");
+    span.textContent = p.split("/").pop();
+    const x = document.createElement("button");
+    x.type = "button";
+    x.style.border = "none";
+    x.style.padding = "0 3px";
+    x.textContent = "✕";
+    x.onclick = () => { pendingAttachments.splice(idx, 1); renderAttachStrip(); };
+    pill.append(span, x);
+    strip.appendChild(pill);
+  });
+}
+
+async function uploadFileObj(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const res = await apiPost("/api/studio/upload", {
+      filename: file.name || "pasted.png",
+      data_base64: String(reader.result || "")
+    });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.path) {
+        pendingAttachments.push(d.path);
+        renderAttachStrip();
+        showToast("已附带参考文件：" + file.name);
+      }
+    }
+  };
+  reader.readAsDataURL(file);
+}
+function handlePickedFiles(fileList) {
+  for (const f of Array.from(fileList || [])) uploadFileObj(f);
+}
+const dropZone = document.getElementById("composerDrop");
+dropZone.addEventListener("dragover", (e) => { e.preventDefault(); });
+dropZone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  if (e.dataTransfer && e.dataTransfer.files) handlePickedFiles(e.dataTransfer.files);
+});
+document.getElementById("chatInput").addEventListener("paste", (e) => {
+  const items = e.clipboardData ? Array.from(e.clipboardData.items || []) : [];
+  for (const it of items) {
+    if (it.kind === "file") {
+      const f = it.getAsFile();
+      if (f) uploadFileObj(f);
+    }
+  }
+});
+document.getElementById("chatInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendChat();
+  }
+});
+
+/* Role Bot Create/Edit native <dialog> */
+const botDialog = document.getElementById("botDialog");
+let editingBotId = null;
+function openBotEditor(botId) {
+  editingBotId = botId;
+  const b = botId ? bots.find((x) => x.id === botId) : null;
+  document.getElementById("botDialogTitle").textContent = b ? `编辑角色：${b.name}` : "新建角色机器人";
+  document.getElementById("fAvatar").value = b ? b.avatar : "🤖";
+  document.getElementById("fId").value = b ? b.id : "";
+  document.getElementById("fId").disabled = !!b;
+  document.getElementById("fName").value = b ? b.name : "";
+  document.getElementById("fTagline").value = b ? b.tagline : "";
+  document.getElementById("fKind").value = b ? b.subtask_kind : "implement";
+  document.getElementById("fSlot").value = (b && b.preferred_slot) ? b.preferred_slot : "auto";
+  document.getElementById("fModel").value = (b && b.model) ? b.model : "";
+  document.getElementById("fEffort").value = (b && b.reasoning_effort) ? b.reasoning_effort : "";
+  document.getElementById("fPersona").value = b ? b.persona_prompt : "";
+  document.getElementById("btnDeleteBot").style.display = (b && !b.built_in) ? "inline-block" : "none";
+  botDialog.showModal();
+}
+botDialog.addEventListener("close", async () => {
+  const rv = botDialog.returnValue;
+  botDialog.returnValue = "";
+  if (rv !== "save") return;
+  const payload = {
+    id: document.getElementById("fId").value.trim(),
+    name: document.getElementById("fName").value.trim(),
+    avatar: document.getElementById("fAvatar").value.trim() || "🤖",
+    tagline: document.getElementById("fTagline").value.trim(),
+    persona_prompt: document.getElementById("fPersona").value.trim(),
+    subtask_kind: document.getElementById("fKind").value,
+    preferred_slot: document.getElementById("fSlot").value,
+    model: document.getElementById("fModel").value.trim() || null,
+    reasoning_effort: document.getElementById("fEffort").value || null,
+    avoid_same_vendor_as: null,
+    built_in: false
+  };
+  const res = await apiPost("/api/studio/bots", payload);
+  if (res.ok) {
+    showToast("角色配置已保存");
+    refreshStudioMeta();
+    selectThread(payload.id);
+  }
+});
+async function deleteEditingBot() {
+  if (!editingBotId) return;
+  const res = await apiPost("/api/studio/bots/delete", { id: editingBotId });
+  botDialog.close("cancel");
+  if (res.ok) {
+    showToast("已删除自定义角色");
+    currentThread = "team";
+    refreshStudioMeta();
+    selectThread("team");
+  }
+}
+
+/* Switch / Add Repo */
+async function switchRepo(repo) {
+  const res = await apiPost("/api/switch_repo", { repo });
+  if (res.ok) {
+    showToast("已切换项目工作区");
+    lastMsgCount = -1;
+    currentDocPath = "";
+    document.getElementById("previewIframe").dataset.curUrl = "";
+    await refreshStudioMeta();
+    selectThread(currentThread);
+  } else {
+    showToast("项目目录不存在或无法切换");
+  }
+}
+const repoDialog = document.getElementById("repoDialog");
+function openAddRepoDialog() {
+  document.getElementById("fNewRepoPath").value = "";
+  repoDialog.showModal();
+}
+repoDialog.addEventListener("close", async () => {
+  const rv = repoDialog.returnValue;
+  repoDialog.returnValue = "";
+  if (rv === "open") {
+    const p = document.getElementById("fNewRepoPath").value.trim();
+    if (p) switchRepo(p);
+  }
+});
+
+refreshStudioMeta().then(() => selectThread("team"));
+setInterval(pollChat, 1200);
+setInterval(refreshStudioMeta, 6000);
+</script>
+</body>
+</html>
+"##;
+
 async fn handle_control_connection(
     mut stream: TcpStream,
     active_repo: Arc<RwLock<PathBuf>>,
     store_lock: Arc<RwLock<Option<SqliteStore>>>,
+    run_states: StudioRunMap,
     control_port: u16,
     preview_port: u16,
     control_token: String,
@@ -2151,6 +3528,19 @@ async fn handle_control_connection(
     }
 
     if req.method == "GET" && req.path == "/" {
+        let html = render_studio_html(preview_port, &control_token);
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "text/html; charset=utf-8",
+            &sec_headers,
+            html.as_bytes(),
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/console" {
         let html = render_mission_control_html(preview_port, &control_token);
         write_http_response(
             &mut stream,
@@ -2160,6 +3550,395 @@ async fn handle_control_connection(
             html.as_bytes(),
         )
         .await;
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/bots" {
+        let current_repo = active_repo.read().await.clone();
+        let target_repo = query_param(req.query.as_deref(), "repo")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| current_repo.clone());
+        let bots = load_bots(&target_repo);
+        let snapshots = load_snapshots_for_repo(&target_repo, &current_repo, &store_lock).await;
+        let mut projects = list_registered_projects();
+        let active_str = target_repo.display().to_string();
+        if !projects.contains(&active_str) {
+            projects.insert(0, active_str.clone());
+        }
+        let body = serde_json::to_vec(&serde_json::json!({
+            "active_repo": active_str,
+            "projects": projects,
+            "bots": bots,
+            "snapshots": snapshots,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/bots" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(bot) = serde_json::from_slice::<RoleBot>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid role bot JSON"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match save_bot(&repo, bot) {
+            Ok(bots) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "bots": bots })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/bots/delete" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioBotDeleteBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid delete bot payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match delete_bot(&repo, &parsed.id) {
+            Ok(bots) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "bots": bots })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/chat" {
+        let repo = active_repo.read().await.clone();
+        let tid = query_param(req.query.as_deref(), "thread").unwrap_or_else(|| "team".into());
+        let messages = load_chat_history(&repo, &tid);
+        let rs = run_states
+            .read()
+            .await
+            .get(&repo.display().to_string())
+            .cloned()
+            .unwrap_or_else(|| StudioRunState {
+                running: false,
+                thread_id: tid.clone(),
+                ..Default::default()
+            });
+        let body = serde_json::to_vec(&serde_json::json!({
+            "thread_id": tid,
+            "messages": messages,
+            "run_state": rs,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/chat" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioChatSendBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid chat payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        let user_msg = ChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            thread_id: parsed.thread_id.clone(),
+            role: "user".into(),
+            bot_id: None,
+            bot_name: "你".into(),
+            bot_avatar: "🧑".into(),
+            text: parsed.text.clone(),
+            attachments: parsed.attachments.clone(),
+            slot_used: None,
+            model_used: None,
+            effort_used: None,
+            tokens: None,
+            checkpoint_sha: None,
+            changed_files: vec![],
+            created_at: Utc::now(),
+        };
+        let _ = append_chat_message(&repo, &user_msg);
+        let rs_clone = Arc::clone(&run_states);
+        let repo_clone = repo.clone();
+        let tid_clone = parsed.thread_id.clone();
+        tokio::spawn(async move {
+            execute_studio_chat_turn(
+                repo_clone,
+                tid_clone,
+                parsed.text,
+                parsed.attachments,
+                rs_clone,
+            )
+            .await;
+        });
+        let body = serde_json::to_vec(&serde_json::json!({
+            "accepted": true,
+            "message": user_msg
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "202 Accepted",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/chat/clear" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioChatSendBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid clear payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        let _ = clear_chat_history(&repo, &parsed.thread_id);
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            br#"{"cleared":true}"#,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/upload" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioUploadBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid upload payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match save_uploaded_attachment(&repo, &parsed.filename, &parsed.data_base64) {
+            Ok(rel) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "path": rel })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/files" {
+        let repo = active_repo.read().await.clone();
+        let files = list_workspace_files(&repo);
+        let body = serde_json::to_vec(&files).unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/file" {
+        let repo = active_repo.read().await.clone();
+        let rel = query_param(req.query.as_deref(), "path").unwrap_or_default();
+        match read_workspace_file(&repo, &rel) {
+            Ok(content) => {
+                let body = serde_json::to_vec(&serde_json::json!({
+                    "path": rel,
+                    "content": content,
+                }))
+                .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/undo" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioUndoBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid undo payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match undo_to_checkpoint(&repo, &parsed.checkpoint_sha).await {
+            Ok(sha) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "restored": sha })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
         return;
     }
 
@@ -2541,6 +4320,7 @@ pub async fn start_dual_port_servers(
     let repo_ctrl = Arc::clone(&active_repo);
     let repo_prev = Arc::clone(&active_repo);
     let tok_ctrl = control_token.clone();
+    let run_states: StudioRunMap = Arc::new(RwLock::new(HashMap::new()));
 
     tokio::spawn(async move {
         loop {
@@ -2550,11 +4330,13 @@ pub async fn start_dual_port_servers(
                     if let Ok((stream, _)) = res {
                         let r = Arc::clone(&repo_ctrl);
                         let s = Arc::clone(&store_lock);
+                        let rs = Arc::clone(&run_states);
                         let t = tok_ctrl.clone();
                         tokio::spawn(handle_control_connection(
                             stream,
                             r,
                             s,
+                            rs,
                             actual_control_port,
                             actual_preview_port,
                             t,
@@ -2565,7 +4347,7 @@ pub async fn start_dual_port_servers(
                     if let Ok((stream, _)) = res {
                         let r = repo_prev.read().await.clone();
                         let pref = preview_ref.clone();
-                        tokio::spawn(handle_preview_connection(stream, r, pref));
+                        tokio::spawn(handle_preview_connection(stream, r, pref, actual_control_port));
                     }
                 }
             }

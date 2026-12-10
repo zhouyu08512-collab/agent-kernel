@@ -16,7 +16,7 @@
 | **已交付基线 (`v0.1 → v0.6a`)** | 下方 **Section A** 全量项 + **`Milestone 0.5`** + **`Milestone 1 (T-01 ~ T-03b)`** | 微内核、硬闸门、实时控盘、**断网自动等待与 `resume`**、**全链路模型与思考档位透明** | **`[x]` 已完成（33/33 测试全绿）** |
 | **方案 B（真实项目采样）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑需求并用 `evolve-propose` 收集实测数据 | **`[~]` 进行中** |
 | **方案 A（下一站防盲跑）** | **Milestone 2 (`T-04 ~ T-06`)** | 无头真机视觉验收 `Visual Reality Critic` + `--contract-first` 契约锁 + `P0/P1/P2` 边际刹车 | **`[ ]` 待开工** |
-| **独立伴侣 v1 & 决策收件箱** | **Milestone 3 (`T-07 ~ T-09`)** | 已产出 [设计规范](./design/director-companion-design.md) 与 [可点 HIG 原型](./design/director-companion-preview.html)，**待你审批后实装** | **`[~]` v1 设计待审批** |
+| **独立桌面角色工作室 (`v0.6.1`)** | **Milestone 3 (`REQ-027`)** | **`Agent Kernel Studio`（[src/studio.rs](../src/studio.rs)、[src/live_ui.rs](../src/live_ui.rs)、[apps/hud](../apps/hud/src/main.rs)）**：预设 5 类 Role Bots + 群聊 `@点名` + 拖拽参考图 + 右侧真实可操作预览 & 文档阅读 | **`[x]` 已落地并启用** |
 | **远期扩展 (`v0.7 → v1.0+`)** | **Milestone 4–5 (`T-10 ~ T-14`)** | 原生探针加固、0-Token 验证插件、PWA `--bind-lan` 扫码审批、DAG 视图与开放标准 | **`[ ]` 远期规划** |
 
 ---
@@ -124,18 +124,14 @@
 
 ---
 
-### Milestone 3 · `v0.6c` 「静默执行 + 10 秒决策收件箱」与精准行级纠偏（P0 / P1 · 设计已产出待审批）
+### Milestone 3 · `Agent Kernel Studio` 多角色工作台与精准协作（已转向落地 ✅）
 
-> 明确**不做** 12 窗口聊天室（[tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 反模式规避），而是按已交付的 **[独立伴侣 v1 设计规范](./design/director-companion-design.md)** 与 **[可交互 Apple HIG 原型](./design/director-companion-preview.html)**（待审批确认后开始编码），在 `apps/hud` + `17420/17421` 上实现「平时静默，只在 4 类高价值时刻由人 10 秒拍板」。
+> 采纳用户真实使用反馈并吸收 Grok Bot 核心交互精华，已彻底废弃空泛的“运维看板”，实装为 **左选项目与角色 Bot · 中直接对话/传图/@接力 · 右真实活画面预览 & 文档浏览器**（[REQ-027](./REQUIREMENTS.md#req-027)）。
 
-- [ ] **T-07 · 10 秒决策收件箱（Decision Inbox）与 4 类标准 A2UI 决策卡**（[REQ-027](./REQUIREMENTS.md#req-027)）
-  - **涉及文件**：`src/live_ui.rs`、`apps/hud/src/main.rs`
-  - [ ] **T-07.1 · 平时静默态**：正常自治推进时不弹扰人窗口、不刷聊天气泡，菜单栏 HUD 与顶条只保留单行精简状态（例如 `AK · 3 切片运行中 · 74%`）；
-  - [ ] **T-07.2 · A2UI 方向校准卡（Gate 0 Card）**：第 1 轮出图后在收件箱置顶左右并排呈现「你的 `--ref-image` vs 无头浏览器实机截图」，提供 `方向对，放行全速并行` 与单句纠偏输入；
-  - [ ] **T-07.3 · A2UI 歧义拍板卡（Ambiguity Card）**：遇到影响结果且仓库无法判定的歧义时，仅展示两个可观察对比样例 `A / B` 一键选择；
-  - [ ] **T-07.4 · A2UI 熔断告警卡（Breaker Card）**：仅当触发 `max_handoffs`、真实额度耗尽、防作弊拦截或断网超时时出现，只提供 2 个一键处置动作；
-  - [ ] **T-07.5 · A2UI 证据签收卡（Proof Card）**：列出「必交清单逐项实测绿灯状态 + 实机截图/运行日志 + 变更行数 + 一键查看关键 Diff + 签收合入 `main` / 退回修改」；
-  - [ ] **T-07.6 · 三栏轻量信息架构升级**：左栏跨项目状态分组墙（运行中 / 待拍板 / 已交付，点选即切仓库）+ 中栏决策收件箱与事件时间线 + 右栏常驻 `Workspace Rail`（5h/Weekly 余量 + 本轮改动文件与 `+N / -M` 统计）。
+- [x] **T-07 · 独立轻量桌面程序 `Agent Kernel Studio` 落地**（[src/studio.rs](../src/studio.rs)、[src/live_ui.rs](../src/live_ui.rs)、[apps/hud/src/main.rs](../apps/hud/src/main.rs)、[tests/v06_studio_role_bots.rs](../tests/v06_studio_role_bots.rs)）
+  - [x] 内置 `调研官 / 架构师 / 设计师 / 工程师 / 验收官` 5 个 Role Bots 与自定义 CRUD（`.agent-kernel/bots.json`），支持绑定账号/模型/思考档位；
+  - [x] 支持单聊与群聊 `@角色` 按序接力，背后复用 `FailoverExecutor` 自动跨账号容灾，自动附带参考截图并在写权限回合前留 `checkpoint_sha` 支持一键撤销；
+  - [x] `17421` 预览服务安全开放同源 Studio 内嵌与活工作区 HTML/图片直读，`agent-kernel-hud` 启动直接打开 `1280×840` 独立桌面窗并保留托盘驻留。
 
 - [ ] **T-08 · 只读行级 `DiffViewer`、`[file:line]` 精准批注与待发纠偏队列**（[REQ-027](./REQUIREMENTS.md#req-027)）
   - **涉及文件**：`src/live_ui.rs`、`src/store/sqlite.rs`

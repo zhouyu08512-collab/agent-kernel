@@ -168,12 +168,12 @@
      - 捕获 `NetworkOffline` 后立刻保存安全 `DirtyWip`（`refs/agent-kernel/wip/...`）并切入 `TaskStage::WaitingNetwork`；在 `--offline-wait-secs` 窗口内按指数退避轻量探活，网络恢复后沿用原槽位保留 Prompt Cache 继续；
      - 超过等待上限后持久化 `SuspensionRecord(PauseReason::NetworkOffline)`；恢复联网后运行 `agent-kernel resume --repo <repo> --task <task_id>`（内部调用 `filter_incomplete_subtasks`）跳过已完成切片无损续跑。
 
-### REQ-027：「静默执行 + 10 秒决策收件箱（Decision Inbox）」与行级 Diff 精准批注
-- **状态**：`Design v1 Ready for Approval`（**设计方案 [director-companion-design.md](./design/director-companion-design.md) 与可点交互原型 [director-companion-preview.html](./design/director-companion-preview.html) 已交付待人类审批**，后续实装于 `Milestone 3` · 净室借鉴 [tarobird-deep-dive.md](./research/tarobird-deep-dive.md) 与 [interaction-paradigm-decision.md](./research/interaction-paradigm-decision.md)）
+### REQ-027：`Agent Kernel Studio` 本地多角色协作台（Role Bots + 共享活工作区 + 右侧实时产物预览）
+- **状态**：`Done`（**`v0.6.1` 已真实落地于 [`src/studio.rs`](../src/studio.rs)、[`src/live_ui.rs`](../src/live_ui.rs) 与独立原生桌面端 [`apps/hud`](../apps/hud/src/main.rs)**；彻底替代此前无实用价值的运维监控面板方案）
 - **详细要求**：
-  1. **静默自治 + 4 类关键帧 A2UI 决策卡**：平时保持最小存在感，只在 **Gate 0 方向校准（参考图 vs 实机截图并排对比）**、**歧义拍板**、**熔断告警**、**最终证据签收** 4 类时刻向控制台置顶推送标准 Google A2UI v1.0 决策卡。
-  2. **三栏轻量化信息架构**：左栏按「运行中 / 待拍板 / 已交付」分组展示 `projects.json` 多仓库；中栏展示事件流与决策卡（支持与事件流分离的待发纠偏指令队列）；右栏常驻 `Workspace Rail`（5h/Weekly 余量 + 本轮修改文件列表与 `+N / -M` 行数）。
-  3. **只读行级 `DiffViewer` + 精准纠偏**：点击右栏文件内联展开 `base..delivery` 只读 Hunks，点选代码行添加评论自动拼接 `[file:path#Lxx-Lyy] <说明>` 发往 `POST /api/control` (`inject_note`)；保持流式事件行零入场动画，拒绝重度 Electron/聊天室扩张。
+  1. **预设与可定制角色机器人（Role Bots）**：内置 `🔍 调研官`、`🏛 架构师`、`🎨 设计师`、`💻 工程师`、`🧪 验收官` 5 个角色（`.agent-kernel/bots.json`），支持随时新建/修改人设、权限（只读 vs 写工作区）、优先账号、绑定模型与思考档位。
+  2. **多角色群聊 `@点名` 与无感跨账号接力**：支持单角色直聊与群聊 `@设计师` / `@工程师` `@验收官` 接力；底层通过 `FailoverExecutor` 在本地真实仓库里执行，当某账号 5h/周额度耗尽或断网时自动无缝切换到同梯队健康账号续写，并对人类隐藏一切内部管道术语。
+  3. **右侧真正可操作的工作区舞台**：左栏切项目与选角色（底部显示精简配额水位）、中栏持久对话 + 拖拽/粘贴参考截图 + 一键撤销单轮改写（`undo`）、右栏真正嵌入 `17421` 实时隔离渲染的可交互原型与 Markdown 文档浏览器（任何改完的文件不用切 Git 分支即可直接打开/操作）。
 
 ### REQ-028：SSE 增量事件流、Capability 协商与原生引擎探针加固
 - **状态**：`Planned v0.6c / v0.7`（P1）

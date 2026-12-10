@@ -441,7 +441,7 @@ async fn dual_port_ui_and_preview_enforces_cross_origin_and_token_isolation() {
     // 6. Bilingual Mission Control (Apple HIG / Magpie chrome + A2UI v1.0) & Isolated Preview index pages.
     let (ui_status, ui_resp) = send_raw_http(
         handle.control_port,
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        "GET /console HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     )
     .await;
     assert_eq!(ui_status, 200);

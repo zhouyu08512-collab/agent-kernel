@@ -11,6 +11,7 @@ pub mod scaffold;
 pub mod scheduler;
 pub mod setup;
 pub mod store;
+pub mod studio;
 pub mod swarm_runner;
 pub mod telemetry;
 pub mod verifier;
