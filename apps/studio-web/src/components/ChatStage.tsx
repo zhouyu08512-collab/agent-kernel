@@ -5,7 +5,6 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   PanelRight,
-  Paperclip,
   RotateCcw,
   Trash2,
   X,
@@ -15,14 +14,20 @@ import type {
   A2uiSurfacePayload,
   ChatMessage,
   PendingQueueItem,
+  QuotaSnapshot,
   RoleBot,
+  StudioContextSummary,
   StudioRunState,
+  WorkspaceFilesPayload,
 } from "../lib/api";
 import { getBootConfig, studioApi } from "../lib/api";
 import type { Lang } from "../lib/i18n";
 import { t } from "../lib/i18n";
 import { A2uiCardRenderer } from "./A2uiCardRenderer";
+import { ComposerToolbar } from "./ComposerPopovers";
 import { MarkdownView } from "./MarkdownView";
+import type { BusyBehaviorPref, SendKeyPref } from "./SettingsDialog";
+import type { NavTarget } from "./Sidebar";
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -87,10 +92,17 @@ interface ChatStageProps {
   queueItems: PendingQueueItem[];
   runState: StudioRunState;
   a2uiSurface: A2uiSurfacePayload | null;
+  snapshots: QuotaSnapshot[];
+  contextSummary: StudioContextSummary | null;
+  wsFiles: WorkspaceFilesPayload | null;
+  sendKey: SendKeyPref;
+  busyBehavior: BusyBehaviorPref;
   draftText: string;
   rightOpen: boolean;
   onToggleRight: () => void;
   onDraftChange: (val: string) => void;
+  onSelectNav: (nav: NavTarget) => void;
+  onOpenSettings: () => void;
   onRefreshAll: () => void;
   onOpenPreviewFile: (path: string) => void;
   onOpenDiffFile: (path: string) => void;
@@ -108,10 +120,17 @@ export function ChatStage({
   queueItems,
   runState,
   a2uiSurface,
+  snapshots,
+  contextSummary,
+  wsFiles,
+  sendKey,
+  busyBehavior,
   draftText,
   rightOpen,
   onToggleRight,
   onDraftChange,
+  onSelectNav,
+  onOpenSettings,
   onRefreshAll,
   onOpenPreviewFile,
   onOpenDiffFile,
@@ -229,7 +248,12 @@ export function ChatStage({
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    const shouldSubmit =
+      sendKey === "mod-enter"
+        ? e.key === "Enter" && (e.metaKey || e.ctrlKey)
+        : e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey;
+
+    if (shouldSubmit) {
       e.preventDefault();
       const prev = lastBusyEnterRef.current;
       if (
@@ -253,14 +277,46 @@ export function ChatStage({
         }
         return;
       }
-      await handleSendOrQueue(false);
+      await handleSendOrQueue(runState.running && busyBehavior === "steer");
     }
   };
 
-  const insertMention = (botId: string) => {
-    const tag = `@${botId} `;
-    if (!draftText.includes(tag)) {
-      onDraftChange(draftText ? `${tag}${draftText}` : tag);
+  const insertSnippet = (snippet: string) => {
+    onDraftChange(draftText ? `${draftText}${draftText.endsWith(" ") ? "" : " "}${snippet}` : snippet);
+    textareaRef.current?.focus();
+  };
+
+  const handleSelectRoute = async (slotId: string | null, effort: string | null) => {
+    try {
+      if (activeBot) {
+        await studioApi.saveBot({
+          ...activeBot,
+          preferred_slot: slotId,
+          reasoning_effort: effort,
+        });
+      } else {
+        await Promise.all(
+          bots.map((b) =>
+            studioApi.saveBot({
+              ...b,
+              preferred_slot: slotId,
+              reasoning_effort: effort,
+            }),
+          ),
+        );
+      }
+      onRefreshAll();
+      showNotice(
+        slotId
+          ? `${lang === "zh" ? "已切换路由:" : "Switched route:"} ${slotId}${
+              effort ? ` · ${effort}` : ""
+            }`
+          : lang === "zh"
+            ? "已切换为自动智能路由"
+            : "Switched to Auto Router",
+      );
+    } catch (err) {
+      showNotice(String(err));
     }
   };
 
@@ -573,24 +629,9 @@ export function ChatStage({
         </div>
       )}
 
-      {/* Floating OpenMausBot-style Composer */}
+      {/* Floating Antigravity-style Composer */}
       <div className="shrink-0 px-5 pb-4 pt-1">
         <div className="mx-auto max-w-[760px]">
-          {threadId === "team" && (
-            <div className="mb-2 flex select-none flex-wrap gap-1.5">
-              {bots.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => insertMention(b.id)}
-                  className="cursor-pointer rounded-full border border-hairline bg-panel px-2.5 py-0.5 text-[11.5px] text-ink-secondary hover:bg-raised-hover hover:text-ink"
-                >
-                  {b.avatar} @{b.id}
-                </button>
-              ))}
-            </div>
-          )}
-
           <div
             onPaste={(e) => {
               const images = extractClipboardImages(e.clipboardData);
@@ -680,17 +721,24 @@ export function ChatStage({
               className="composer-textarea min-h-[40px] w-full resize-none bg-transparent text-[14px] leading-[1.6] text-ink placeholder:text-ink-tertiary focus:outline-none focus-visible:outline-none"
             />
             <div className="flex select-none items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach reference image"
-                  className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-secondary hover:bg-ink/[0.06] hover:text-ink"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
+              <div className="flex min-w-0 items-center gap-2">
+                <ComposerToolbar
+                  lang={lang}
+                  activeBot={activeBot}
+                  bots={bots}
+                  snapshots={snapshots}
+                  contextSummary={contextSummary}
+                  wsFiles={wsFiles}
+                  onOpenFilePicker={() => fileInputRef.current?.click()}
+                  onInsertText={insertSnippet}
+                  onOpenSideNote={onOpenSideNote}
+                  onSelectNav={onSelectNav}
+                  onSelectRoute={(slot, eff) => void handleSelectRoute(slot, eff)}
+                  onOpenSettings={onOpenSettings}
+                  onRefreshMetadata={onRefreshAll}
+                />
                 {runState.running && (
-                  <span className="truncate text-[11px] text-ink-tertiary">
+                  <span className="hidden truncate text-[11px] text-ink-tertiary sm:inline">
                     {t(lang, "steerHint")}
                   </span>
                 )}

@@ -4,10 +4,14 @@ import {
   AddRepoDialog,
   BotEditorDialog,
   CommandPaletteDialog,
-  SettingsDialog,
   SideNoteDialog,
 } from "./components/Modals";
 import { RightRail, type RightTab } from "./components/RightRail";
+import {
+  SettingsDialog,
+  type BusyBehaviorPref,
+  type SendKeyPref,
+} from "./components/SettingsDialog";
 import { SharedContextView } from "./components/SharedContextView";
 import { Sidebar, type NavTarget } from "./components/Sidebar";
 import type {
@@ -55,6 +59,20 @@ export function App() {
   const [lang, setLang] = useState<Lang>("zh");
   const [advanced, setAdvanced] = useState<boolean>(false);
   const [schemePref, setSchemePref] = useState<ColorSchemePref>(() => getMetaContent());
+  const [sendKey, setSendKey] = useState<SendKeyPref>(() => {
+    try {
+      return localStorage.getItem("ak-send-key") === "mod-enter" ? "mod-enter" : "enter";
+    } catch {
+      return "enter";
+    }
+  });
+  const [busyBehavior, setBusyBehavior] = useState<BusyBehaviorPref>(() => {
+    try {
+      return localStorage.getItem("ak-busy-behavior") === "steer" ? "steer" : "queue";
+    } catch {
+      return "queue";
+    }
+  });
 
   const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
     readNumberPref("ak-sidebar-width", 248, 200, 360),
@@ -329,10 +347,17 @@ export function App() {
             queueItems={queueItems}
             runState={runState}
             a2uiSurface={a2uiSurface}
+            snapshots={snapshots}
+            contextSummary={contextSummary}
+            wsFiles={wsFiles}
+            sendKey={sendKey}
+            busyBehavior={busyBehavior}
             draftText={draftText}
             rightOpen={rightOpen}
             onToggleRight={() => setRightOpen((v) => !v)}
             onDraftChange={setDraftText}
+            onSelectNav={handleSelectNav}
+            onOpenSettings={() => setSettingsOpen(true)}
             onRefreshAll={refreshAll}
             onOpenPreviewFile={(path) => {
               setSelectedPreviewFile(path);
@@ -429,11 +454,55 @@ export function App() {
         lang={lang}
         schemePref={schemePref}
         advanced={advanced}
+        sendKey={sendKey}
+        busyBehavior={busyBehavior}
+        activeRepo={activeRepo}
+        projects={projects}
+        bots={bots}
         snapshots={snapshots}
         onClose={() => setSettingsOpen(false)}
         onChangeLang={setLang}
         onChangeScheme={(pref) => setSchemePref(setColorSchemePref(pref))}
         onChangeAdvanced={setAdvanced}
+        onChangeSendKey={(pref) => {
+          setSendKey(pref);
+          try {
+            localStorage.setItem("ak-send-key", pref);
+          } catch {
+            // ignore
+          }
+        }}
+        onChangeBusyBehavior={(pref) => {
+          setBusyBehavior(pref);
+          try {
+            localStorage.setItem("ak-busy-behavior", pref);
+          } catch {
+            // ignore
+          }
+        }}
+        onSwitchRepo={async (r) => {
+          await studioApi.switchRepo(r);
+          setSelectedPreviewFile("");
+          refreshAll();
+        }}
+        onOpenAddRepo={() => setAddRepoOpen(true)}
+        onEditBot={(b) => {
+          setEditingBot(b);
+          setBotModalOpen(true);
+        }}
+        onResetLayout={() => {
+          setSidebarWidth(248);
+          setRightWidth(420);
+          setRightOpen(true);
+          try {
+            localStorage.removeItem("ak-sidebar-width");
+            localStorage.removeItem("ak-right-width");
+          } catch {
+            // ignore
+          }
+        }}
+        onControlAction={handleControlAction}
+        onRefreshAll={refreshAll}
       />
 
       <AddRepoDialog

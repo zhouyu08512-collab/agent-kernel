@@ -66,8 +66,12 @@ export interface QuotaSnapshot {
   effective_health: string | { health?: string; [key: string]: unknown };
   live_quota?: {
     primary_remaining_pct: number | null;
+    primary_resets_at?: string | null;
     secondary_remaining_pct: number | null;
+    secondary_resets_at?: string | null;
+    raw_note?: string | null;
     source?: string;
+    synced_at?: string | null;
   } | null;
 }
 
@@ -192,6 +196,53 @@ export interface DiffFileEntry {
   additions: number;
   deletions: number;
   hunk: string;
+}
+
+export interface KernelLiveSubtask {
+  id: string;
+  kind: string;
+  status: string;
+  slot_id?: string | null;
+  tokens?: number | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
+}
+
+export interface KernelLiveState {
+  task_id: string;
+  mode?: string;
+  stage?: string;
+  goal?: string;
+  delivery_ref?: string | null;
+  verdict?: string | null;
+  score?: number | null;
+  subtasks?: KernelLiveSubtask[];
+}
+
+export interface EvolutionProposalItem {
+  id: string;
+  friction_code: string;
+  occurrences: number;
+  total_wasted_ms?: number;
+  priority: string;
+  title_en: string;
+  title_zh: string;
+  root_cause_hypothesis?: string;
+  recommended_fix: string;
+  suggested_regression_test?: string;
+  suggested_swarm_goal?: string;
+}
+
+export interface KernelStatePayload {
+  active_repo?: string;
+  projects?: string[];
+  live_state?: KernelLiveState | null;
+  recent_events?: unknown[];
+  snapshots?: QuotaSnapshot[];
+  pending_gates?: unknown[];
+  evolution_proposals?: EvolutionProposalItem[];
+  preview_origin?: string;
+  control_origin?: string;
 }
 
 export type A2uiSurfacePayload = Array<Record<string, unknown>>;
@@ -365,7 +416,7 @@ export const studioApi = {
       repo,
     }),
   getA2uiSurface: () => apiGet<A2uiSurfacePayload>("/api/a2ui/surface"),
-  getState: () => apiGet<{ live_state?: { task_id?: string } | null }>("/api/state"),
+  getState: () => apiGet<KernelStatePayload>("/api/state"),
   sendControl: (taskId: string, action: string, note?: string) =>
     apiPost<{ accepted: boolean }>("/api/control", {
       task_id: taskId,

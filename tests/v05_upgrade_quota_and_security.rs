@@ -438,19 +438,23 @@ async fn dual_port_ui_and_preview_enforces_cross_origin_and_token_isolation() {
     assert!(sum_resp.contains("\"stage\":\"idle\""));
     assert!(sum_resp.contains("\"min_headroom_pct\""));
 
-    // 6. Bilingual Mission Control (Apple HIG / Magpie chrome + A2UI v1.0) & Isolated Preview index pages.
+    // 6. Legacy /console redirects cleanly to unified Studio UI (`/`), and A2UI v1.0 surface remains healthy.
     let (ui_status, ui_resp) = send_raw_http(
         handle.control_port,
         "GET /console HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
     )
     .await;
-    assert_eq!(ui_status, 200);
-    assert!(ui_resp.contains("toggleLang"));
-    assert!(ui_resp.contains("Mission Control"));
-    assert!(ui_resp.contains("任务控制台"));
-    assert!(ui_resp.contains("role=\"tablist\""));
-    assert!(ui_resp.contains("<meta name=\"color-scheme\" content=\"light dark\">"));
-    assert!(ui_resp.contains("renderA2uiSurface"));
+    assert_eq!(ui_status, 302);
+    assert!(ui_resp.contains("Location: /"));
+
+    let (studio_status, studio_resp) = send_raw_http(
+        handle.control_port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(studio_status, 200);
+    assert!(studio_resp.contains("Agent Kernel Studio"));
+    assert!(studio_resp.contains("name=\"color-scheme\" content=\"light dark\""));
 
     let (a2ui_status, a2ui_resp) = send_raw_http(
         handle.control_port,

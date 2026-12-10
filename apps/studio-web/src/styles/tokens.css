@@ -336,11 +336,43 @@ dialog:modal {
   width: 100%;
   box-shadow: 0 20px 44px -16px rgb(0 0 0 / 0.28);
 }
+dialog.ak-settings-dialog:modal {
+  max-width: min(94vw, 920px);
+  width: min(94vw, 920px);
+  height: min(84vh, 680px);
+  border-radius: 16px;
+  overflow: hidden;
+}
 dialog::backdrop {
   background: rgb(0 0 0 / 0.42);
   backdrop-filter: blur(4px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+/* Native Popover API + viewport-aware CSS Anchor Positioning for composer menus */
+[popover].ak-composer-popover {
+  background: transparent;
+  border: none;
+  padding: 0;
+  overflow: visible;
+  color: var(--ak-ink);
+}
+
+@supports (position-area: block-start) {
+  [popover].ak-composer-popover {
+    inset: auto;
+    margin: 0 0 8px 0;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-start) {
+  [popover].ak-composer-popover {
+    position: fixed;
+    margin: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
