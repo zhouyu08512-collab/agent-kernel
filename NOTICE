@@ -25,7 +25,8 @@ and protocol schemas are adapted or derived from the open-source core of **OpenM
      proprietary mascot artwork are explicitly excluded; this software operates strictly under
      the **agent-kernel** / **Agent Kernel Studio** identity.
   3. Every source file adapted from OpenMausBot retains its original Apache-2.0 copyright
-     notice and includes a prominent notice stating that modifications were made.
+     notice and includes a prominent notice stating that modifications were made
+     (see `apps/studio-web/src/styles/tokens.css` for adapted Midnight & Atelier color tokens).
 
 ### 2. Clean-Room Architectural Inspiration Only (Zero Source Inclusion)
 - **`cloveric/tarobird`** (`AGPL-3.0-only`): Studied strictly for high-level architectural and UX

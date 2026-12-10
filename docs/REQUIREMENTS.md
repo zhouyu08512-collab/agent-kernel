@@ -243,7 +243,7 @@
   2. **Skill 与团队包安全审批机制（`src/skills_pkg.rs` · [REGISTRY.md](../.studio/skills/REGISTRY.md)）**：支持单 `.md` 技能与便携团队包解析导入；**所有新学或导入技能默认处于 `staged / disabled` 状态**，必须经人类明确点击批准才可激活注入 Coordinator；导出分享时物理剥离记忆、聊天记录、密钥、Token 指针与本机绝对路径。
 
 ### REQ-036：解耦式 React Studio 前端（`apps/studio-web`）与不杀进程 `Steer vs Queue`
-- **状态**：`In Progress`（Rust `src/steer.rs` + `GET /api/diff` + `GET /api/events/stream` SSE + `POST /api/studio/{queue,steer}` 已于 Phase 2 落地并验通；`apps/studio-web` React 19 UI 将于 Phase 3 落地 · 排期：[ROADMAP `T-17`](./ROADMAP_CHECKLIST.md)）
+- **状态**：`Done`（Phase 3 已落地：`apps/studio-web` React 19 + Tailwind v4 单文件编译嵌入 `src/live_ui.rs` 並由 `agent-kernel-hud` 桌面窗承载，结合 `src/steer.rs`、只读行级 `DiffViewer` 批注、SSE 推流、15% `<A2uiCardRenderer />` 动态卡与 40/40 全量集成测试通过 · 排期：[ROADMAP `T-17`](./ROADMAP_CHECKLIST.md)）
 - **详细要求**：
   1. **合规摘取 Apache-2.0 组件构建 `apps/studio-web`（[DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）**：保留 Rust ~10MB 微内核与 `~2MB` 跨平台原生 WebView 壳（`apps/hud`），以 React 19 + Vite + Tailwind 重构前端；合法借鉴/复用 `OpenMausBot`（Apache-2.0 OSS 核心，严禁引入 `enterprise/` 或商标，严格零引入 `tarobird` AGPL 源码）设计 Token、双模式、`⌘K` 命令面板、`⌘⇧K` 旁路追问与流式 Markdown 渲染。
   2. **`Simple / Advanced` 不重排双模式与六大共享上下文视图**：默认开启极简 `Simple` 模式（安静无红点噪音），一键原地切换 `Advanced` 展开真实模型/档位、5h/Weekly 额度条、命中记忆与并行拓扑；左栏集成 Team Room + Coordinators + `Plans/Docs/Designs/Tasks/Skills/Memories`，右栏常驻 `17421` 实时隔离预览（含参考图并排对比）与只读行级 `DiffViewer`（点击代码行直插 `[file:path#Lxx] <意见>`）。

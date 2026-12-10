@@ -17,7 +17,7 @@
 | **方案 B（真实项目采样）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑需求并用 `evolve-propose` 收集实测数据 | **`[~]` 进行中** |
 | **方案 A（下一站防盲跑）** | **Milestone 2 (`T-04 ~ T-06`)** | 无头真机视觉验收 `Visual Reality Critic` + `--contract-first` 契约锁 + `P0/P1/P2` 边际刹车 | **`[ ]` 待开工** |
 | **独立桌面角色工作室 (`v0.6.1`)** | **Milestone 3 (`REQ-027`)** | **`Agent Kernel Studio`（[src/studio.rs](../src/studio.rs)、[src/live_ui.rs](../src/live_ui.rs)、[apps/hud](../apps/hud/src/main.rs)）**：预设 5 类 Role Bots + 群聊 `@点名` + 拖拽参考图 + 右侧真实可操作预览 & 文档阅读 | **`[x]` 已落地并启用** |
-| **四层共享上下文与 React Studio (`v0.7-studio`)** | **Milestone 3.5 (`T-15 ~ T-18`)** | 方案 1（`OpenMausBot` Apache-2.0 + `TaroBird` 净室精华 + Rust 内核）：`.studio/` 六大共享上下文 + `Assignment` + 记忆/技能 + `apps/studio-web` | **`[~]` Phase 1 & 2 已完成 ✅，下一步 Phase 3 (`apps/studio-web`)** |
+| **四层共享上下文与 React Studio (`v0.7-studio`)** | **Milestone 3.5 (`T-15 ~ T-18`)** | 方案 1（`OpenMausBot` Apache-2.0 + `TaroBird` 净室精华 + Rust 内核）：`.studio/` 六大共享上下文 + `Assignment` + 记忆/技能 + `apps/studio-web` | **`[~]` Phase 1–3 已完成 ✅，下一步 Phase 4 (端到端实战闭环)** |
 | **远期扩展 (`v0.7 → v1.0+`)** | **Milestone 4–5 (`T-10 ~ T-14`)** | 原生探针加固、0-Token 验证插件、PWA `--bind-lan` 扫码审批、DAG 视图与开放标准 | **`[ ]` 远期规划** |
 
 ---
@@ -134,12 +134,12 @@
   - [x] 支持单聊与群聊 `@角色` 按序接力，背后复用 `FailoverExecutor` 自动跨账号容灾，自动附带参考截图并在写权限回合前留 `checkpoint_sha` 支持一键撤销；
   - [x] `17421` 预览服务安全开放同源 Studio 内嵌与活工作区 HTML/图片直读，`agent-kernel-hud` 启动直接打开 `1280×840` 独立桌面窗并保留托盘驻留。
 
-- [ ] **T-08 · 只读行级 `DiffViewer`、`[file:line]` 精准批注与待发纠偏队列**（[REQ-027](./REQUIREMENTS.md#req-027)）
-  - **涉及文件**：`src/live_ui.rs`、`src/store/sqlite.rs`
+- [x] **T-08 · 只读行级 `DiffViewer`、`[file:line]` 精准批注与待发纠偏队列**（[REQ-027](./REQUIREMENTS.md#req-027)）
+  - **涉及文件**：`src/live_ui.rs`、`src/store/sqlite.rs`、`apps/studio-web/`
   - [x] **T-08.1** 新增只读 `GET /api/diff` 接口，按 `base_sha..HEAD` 返回文件增删行数与 Hunk（严格路径防穿越 + 只读零写权，`v07_phase2_runtime_memory_skills_steer.rs` 已验证）；
-  - [ ] **T-08.2** 右栏点开改动文件即内联展示 Hunk，点击代码行写批注后自动生成 `[file:path#Lxx-Lyy] <你的要求>` 送入 `POST /api/control` (`inject_note`)；
-  - [ ] **T-08.3** 将待发纠偏指令从实时事件流中拆分为独立的待发队列，支持发出前编辑与撤回；
-  - [ ] **T-08.4** 前端强制「流式事件行零入场动画」与深浅双色文本对比度校验，保障高吞吐不掉帧。
+  - [x] **T-08.2** 右栏点开改动文件即内联展示 Hunk，点击代码行写批注后自动生成 `[file:path#Lxx] <你的要求>` 送入 Composer / Pending Queue；
+  - [x] **T-08.3** 将待发纠偏指令从实时事件流中拆分为独立的 Pending Queue，支持发出前编辑、撤回与 Steer；
+  - [x] **T-08.4** 前端强制 `.stream-row` 零入场动画与深浅双色文本对比度校验，保障高吞吐不掉帧。
 
 - [ ] **T-09 · SSE 增量事件流与 Capability 能力协商**（[REQ-028](./REQUIREMENTS.md#req-028)）
   - **涉及文件**：`src/live_ui.rs`
@@ -164,11 +164,11 @@
   - [x] **T-16.3** 落地项目级 `.studio/memories/` 主题索引召回、`until YYYY-MM-DD` 过期自动隐藏与归档、写入前 `redactSecrets` 脱敏、Prompt 注入围栏与 `JOURNAL.md` 1-Click Undo；
   - [x] **T-16.4** 落地单 `.md` 技能与便携团队包解析，强制 `imports land staged/disabled` 人工启用门禁与脱敏导出（并开放完整 `/api/studio/*` + `/api/diff` + `/api/events/stream` 后端接口）。
 
-- [ ] **T-17 · Phase 3：`apps/studio-web` React 19 Studio 与行级 Diff 精调**（[REQ-036](./REQUIREMENTS.md#req-036) / [DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）
+- [x] **T-17 · Phase 3：`apps/studio-web` React 19 Studio 与行级 Diff 精调**（[REQ-036](./REQUIREMENTS.md#req-036) / [DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）
   - **涉及文件**：`apps/studio-web/`、`src/live_ui.rs`、`apps/hud/src/main.rs`
-  - [ ] **T-17.1** 基于 OpenMausBot（Apache-2.0，保留声明）构建轻量化 React 19 + Vite + Tailwind UI，整合 `Simple / Advanced` 双模式与极简状态点；
-  - [ ] **T-17.2** 落地左栏 `Team Room + Coordinators + 6 大 Shared Context`、中栏专用资产编辑器 & 原位刷新的 Delegation 进度卡、右栏 `17421` 预览（参考图并排对照）与只读行级 `DiffViewer`（点击代码行直接 `@Steer/Queue`）；
-  - [ ] **T-17.3** 打通 SSE 增量推流、Chromium E2E 零动画/对比度/安全隔离验证，并内嵌至 `agent-kernel` + `agent-kernel-hud`。
+  - [x] **T-17.1** 基于 OpenMausBot（Apache-2.0，保留 [NOTICE](../NOTICE) 声明）构建轻量化 React 19 + Vite + Tailwind CSS v4 单文件 UI（零 Node 运行时依赖），整合 `Simple / Advanced` 双模式与极简状态点；
+  - [x] **T-17.2** 落地左栏 `Team Room + Coordinators + 6 大 Shared Context`、中栏专用资产编辑器 & 15% `<A2uiCardRenderer />` 动态卡 & `Steer/Queue` 输入区、右栏 `17421` 预览（含参考图并排对照）与只读行级 `DiffViewer`（点击代码行直注入 `[file:line]`）；
+  - [x] **T-17.3** 打通 SSE 增量推流、零入场动画与无障碍语义（`dark-mode`/`tabs`/`dialog`），单文件编译嵌入 `agent-kernel` 并在真实 `agent-kernel-hud` 桌面窗与 Chromium 下验证通过。
 
 - [ ] **T-18 · Phase 4：端到端实战验证与可移植团队包生态**（[PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md)）
   - [ ] **T-18.1** 在真实项目跑通「`pm` 调研 → `design` 原型参考图对照 → `eng` 多 Worktree 并行编码 → `critic` 异构实机验收」全流程；

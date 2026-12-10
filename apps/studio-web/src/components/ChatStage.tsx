@@ -1,0 +1,548 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Edit3,
+  MessageSquarePlus,
+  Paperclip,
+  RotateCcw,
+  Send,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
+import type {
+  A2uiSurfacePayload,
+  ChatMessage,
+  PendingQueueItem,
+  RoleBot,
+  StudioRunState,
+} from "../lib/api";
+import { getBootConfig, studioApi } from "../lib/api";
+import type { Lang } from "../lib/i18n";
+import { t } from "../lib/i18n";
+import { A2uiCardRenderer } from "./A2uiCardRenderer";
+import { MarkdownView } from "./MarkdownView";
+
+interface ChatStageProps {
+  lang: Lang;
+  advanced: boolean;
+  threadId: string;
+  activeBot: RoleBot | null;
+  bots: RoleBot[];
+  messages: ChatMessage[];
+  queueItems: PendingQueueItem[];
+  runState: StudioRunState;
+  a2uiSurface: A2uiSurfacePayload | null;
+  draftText: string;
+  onDraftChange: (val: string) => void;
+  onRefreshAll: () => void;
+  onOpenPreviewFile: (path: string) => void;
+  onOpenDiffFile: (path: string) => void;
+  onOpenSideNote: () => void;
+  onControlAction: (action: string) => void;
+}
+
+export function ChatStage({
+  lang,
+  advanced,
+  threadId,
+  activeBot,
+  bots,
+  messages,
+  queueItems,
+  runState,
+  a2uiSurface,
+  draftText,
+  onDraftChange,
+  onRefreshAll,
+  onOpenPreviewFile,
+  onOpenDiffFile,
+  onOpenSideNote,
+  onControlAction,
+}: ChatStageProps) {
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
+  const lastBusyEnterRef = useRef<{ time: number; itemId?: string; text?: string } | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { previewOrigin } = getBootConfig();
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [messages.length, threadId]);
+
+  const showNotice = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2600);
+  };
+
+  const handleUploadFiles = async (files: FileList | File[]) => {
+    for (const file of Array.from(files)) {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      const b64 = btoa(bin);
+      try {
+        const res = await studioApi.uploadAttachment(file.name, b64);
+        setAttachments((prev) => [...prev, res.path]);
+      } catch (e) {
+        showNotice(String(e));
+      }
+    }
+  };
+
+  const handleSendOrQueue = async (forceSteer = false) => {
+    const trimmed = draftText.trim();
+    if (!trimmed && attachments.length === 0) return;
+
+    if (forceSteer && runState.running) {
+      try {
+        const res = await studioApi.steerTurn({
+          thread_id: threadId,
+          text: trimmed,
+        });
+        showNotice(`Steer: ${res.outcome}`);
+        if (res.outcome !== "refused") {
+          onDraftChange("");
+        }
+        onRefreshAll();
+      } catch (e) {
+        showNotice(String(e));
+      }
+      return;
+    }
+
+    if (runState.running) {
+      try {
+        const res = (await studioApi.queueAction({
+          action: "enqueue",
+          thread_id: threadId,
+          text: trimmed,
+          attachments,
+        })) as { item?: PendingQueueItem };
+        lastBusyEnterRef.current = {
+          time: Date.now(),
+          itemId: res.item?.id,
+          text: trimmed,
+        };
+        onDraftChange("");
+        setAttachments([]);
+        onRefreshAll();
+      } catch (e) {
+        showNotice(String(e));
+      }
+      return;
+    }
+
+    try {
+      await studioApi.sendChat(threadId, trimmed, attachments);
+      onDraftChange("");
+      setAttachments([]);
+      onRefreshAll();
+    } catch (e) {
+      showNotice(String(e));
+    }
+  };
+
+  const handleComposerKeyDown = async (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      // OpenMausBot `steer-vs-queue` gesture: second Enter within 650ms while busy steers the head item.
+      const prev = lastBusyEnterRef.current;
+      if (
+        runState.running &&
+        !draftText.trim() &&
+        prev &&
+        Date.now() - prev.time < 650 &&
+        prev.itemId
+      ) {
+        lastBusyEnterRef.current = null;
+        try {
+          const res = await studioApi.steerTurn({
+            thread_id: threadId,
+            item_id: prev.itemId,
+            text: prev.text ?? "",
+          });
+          showNotice(`Steer: ${res.outcome}`);
+          onRefreshAll();
+        } catch (err) {
+          showNotice(String(err));
+        }
+        return;
+      }
+      await handleSendOrQueue(false);
+    }
+  };
+
+  const insertMention = (botId: string) => {
+    const tag = `@${botId} `;
+    if (!draftText.includes(tag)) {
+      onDraftChange(draftText ? `${tag}${draftText}` : tag);
+    }
+  };
+
+  const headerTitle = activeBot
+    ? `${activeBot.avatar} ${activeBot.name}`
+    : `# ${t(lang, "teamRoom")}`;
+  const headerSub = activeBot ? activeBot.tagline : "PM · Design · Eng · Critic";
+
+  return (
+    <div
+      className="flex h-full min-h-0 flex-1 flex-col bg-app"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (e.dataTransfer.files?.length) {
+          void handleUploadFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      {/* Clean Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-edge bg-app px-4">
+        <div className="min-w-0">
+          <div className="truncate text-[14.5px] font-semibold text-ink">
+            {headerTitle}
+          </div>
+          <div className="truncate text-[11.5px] text-ink-tertiary">{headerSub}</div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenSideNote}
+            title="⌘⇧K"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-card px-2.5 text-[12px] text-ink-secondary hover:bg-raised-hover hover:text-ink"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            <span>{t(lang, "sideNote")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              studioApi.clearChat(threadId).then(() => onRefreshAll())
+            }
+            className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-hairline bg-card px-2.5 text-[12px] text-ink-secondary hover:bg-raised-hover hover:text-danger"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>{t(lang, "clearChat")}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main stream */}
+      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+        {messages.length === 0 && (
+          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-hairline bg-card p-5 text-center">
+            <div className="text-[15px] font-semibold text-ink">
+              {t(lang, "emptyChatTitle")}
+            </div>
+            <p className="mt-1.5 text-[13px] text-ink-secondary">
+              {t(lang, "emptyChatBody")}
+            </p>
+          </div>
+        )}
+
+        {messages.map((msg) => {
+          const isUser = msg.role === "user";
+          return (
+            <div
+              key={msg.id}
+              className={`stream-row flex flex-col ${isUser ? "items-end" : "items-start"}`}
+            >
+              <div
+                className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 ${
+                  isUser
+                    ? "bg-user-bubble text-user-ink"
+                    : "border border-hairline bg-card text-ink"
+                }`}
+              >
+                <div className="mb-1 flex items-center gap-2 text-[12px]">
+                  <span className="font-semibold text-ink">
+                    {msg.bot_avatar} {msg.bot_name}
+                  </span>
+                  {advanced && msg.model_used && (
+                    <span className="rounded bg-inset px-1.5 py-0.5 font-mono text-[10.5px] text-ink-tertiary">
+                      {msg.slot_used} · {msg.model_used}
+                      {msg.effort_used ? ` (${msg.effort_used})` : ""}
+                    </span>
+                  )}
+                  {advanced && msg.tokens != null && (
+                    <span className="font-mono text-[10.5px] tabular-nums text-ink-tertiary">
+                      {msg.tokens.toLocaleString()}t
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-[13.5px]">
+                  <MarkdownView content={msg.text} />
+                </div>
+
+                {msg.attachments.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {msg.attachments.map((att) => (
+                      <button
+                        key={att}
+                        type="button"
+                        onClick={() => onOpenPreviewFile(att)}
+                        className="cursor-pointer overflow-hidden rounded-lg border border-hairline bg-inset"
+                      >
+                        <img
+                          src={`${previewOrigin}/${att}`}
+                          alt={att}
+                          className="h-20 w-28 object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {(msg.changed_files.length > 0 || msg.checkpoint_sha) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-edge pt-2">
+                    {msg.changed_files.map((f) => {
+                      const isHtml = /\.(html?|svg|png|jpe?g|webp|gif)$/i.test(f);
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() =>
+                            isHtml ? onOpenPreviewFile(f) : onOpenDiffFile(f)
+                          }
+                          className="cursor-pointer rounded-md bg-inset px-2 py-0.5 font-mono text-[11px] text-accent-text hover:bg-raised-hover"
+                        >
+                          {f}
+                        </button>
+                      );
+                    })}
+                    {msg.checkpoint_sha && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!msg.checkpoint_sha) return;
+                          const res = await studioApi.undoCheckpoint(msg.checkpoint_sha);
+                          showNotice(`Restored ${res.restored.slice(0, 7)}`);
+                          onRefreshAll();
+                        }}
+                        className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md border border-hairline bg-control px-2 py-0.5 text-[11px] text-ink-secondary hover:text-ink"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t(lang, "undoCheckpoint")}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Live 15% A2UI v1.0 dynamic decision card when active task surface exists */}
+        {a2uiSurface && (
+          <div className="stream-row pt-1">
+            <A2uiCardRenderer
+              messages={a2uiSurface}
+              onControlAction={onControlAction}
+            />
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Subtle status / toast bar */}
+      {(runState.running || toast) && (
+        <div className="flex items-center justify-between border-t border-edge bg-panel px-4 py-1.5 text-[12px] text-accent-text">
+          <span>{toast ?? (runState.status_line || t(lang, "working"))}</span>
+        </div>
+      )}
+
+      {/* Pending Queue strip */}
+      {queueItems.length > 0 && (
+        <div className="border-t border-edge bg-panel px-4 py-2">
+          <div className="mb-1.5 flex items-center justify-between text-[11.5px] font-medium text-ink-tertiary">
+            <span>
+              {t(lang, "pendingQueue")} ({queueItems.length})
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {queueItems.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-[12.5px]"
+              >
+                {editingQueueId === item.id ? (
+                  <>
+                    <input
+                      value={editingQueueText}
+                      onChange={(e) => setEditingQueueText(e.target.value)}
+                      className="min-w-0 flex-1 rounded border border-hairline bg-inset px-2 py-1 text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await studioApi.queueAction({
+                          action: "edit",
+                          thread_id: threadId,
+                          item_id: item.id,
+                          text: editingQueueText,
+                        });
+                        setEditingQueueId(null);
+                        onRefreshAll();
+                      }}
+                      className="cursor-pointer rounded bg-accent px-2 py-0.5 text-[11px] text-white"
+                    >
+                      {t(lang, "save")}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-ink">
+                      {item.text}
+                    </span>
+                    {runState.running && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await studioApi.steerTurn({
+                            thread_id: threadId,
+                            item_id: item.id,
+                            text: item.text,
+                          });
+                          showNotice(`Steer: ${res.outcome}`);
+                          onRefreshAll();
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent-text hover:bg-accent/25"
+                      >
+                        <Zap className="h-3 w-3" />
+                        <span>Steer</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Edit queued message"
+                      onClick={() => {
+                        setEditingQueueId(item.id);
+                        setEditingQueueText(item.text);
+                      }}
+                      className="cursor-pointer p-1 text-ink-tertiary hover:text-ink"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Delete queued message"
+                      onClick={async () => {
+                        await studioApi.queueAction({
+                          action: "delete",
+                          thread_id: threadId,
+                          item_id: item.id,
+                        });
+                        onRefreshAll();
+                      }}
+                      className="cursor-pointer p-1 text-ink-tertiary hover:text-danger"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Composer */}
+      <div className="border-t border-edge bg-panel px-4 py-3">
+        {threadId === "team" && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {bots.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => insertMention(b.id)}
+                className="cursor-pointer rounded-full border border-hairline bg-card px-2.5 py-0.5 text-[11.5px] text-ink-secondary hover:bg-raised-hover hover:text-ink"
+              >
+                {b.avatar} @{b.id}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((att) => (
+              <span
+                key={att}
+                className="inline-flex items-center gap-1 rounded-full border border-hairline bg-card px-2.5 py-0.5 font-mono text-[11px] text-ink"
+              >
+                {att.split("/").pop()}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((a) => a !== att))
+                  }
+                  className="cursor-pointer text-ink-tertiary hover:text-danger"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-end gap-2 rounded-2xl border border-hairline bg-composer p-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*,.pdf,.md,.txt"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) {
+                void handleUploadFiles(e.target.files);
+              }
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach reference image"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-ink-secondary hover:bg-raised-hover hover:text-ink"
+          >
+            <Paperclip className="h-4 w-4" />
+          </button>
+          <textarea
+            value={draftText}
+            onChange={(e) => onDraftChange(e.target.value)}
+            onKeyDown={(e) => void handleComposerKeyDown(e)}
+            rows={2}
+            placeholder={t(lang, "composerPlaceholder")}
+            className="max-h-40 min-h-[42px] flex-1 resize-none bg-transparent py-1 text-[13.5px] text-ink placeholder:text-ink-tertiary focus:outline-none"
+          />
+          {runState.running && draftText.trim() && (
+            <button
+              type="button"
+              onClick={() => void handleSendOrQueue(true)}
+              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-accent/40 bg-accent/15 px-3 text-[12px] font-medium text-accent-text hover:bg-accent/25"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span>Steer</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleSendOrQueue(false)}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-accent px-3.5 text-[12.5px] font-medium text-white hover:opacity-90"
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span>{runState.running ? t(lang, "queueSend") : t(lang, "send")}</span>
+          </button>
+        </div>
+        <div className="mt-1 px-1 text-[11px] text-ink-tertiary">
+          {t(lang, "steerHint")}
+        </div>
+      </div>
+    </div>
+  );
+}

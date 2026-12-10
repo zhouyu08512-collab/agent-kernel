@@ -1,0 +1,228 @@
+/*
+ * Agent Kernel Studio Design Tokens
+ * Adapted from Midnight (dark) and Atelier (light) color palettes in
+ * milind-soni/OpenMausBot (Apache License 2.0, OSS core excluding enterprise/ and trademarks),
+ * combined with modern light-dark() / prefers-color-scheme progressive enhancement.
+ */
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Raw light (Atelier-inspired warm paper) & dark (Midnight) pair tokens */
+  --ak-app-light: #f5f1eb;
+  --ak-app-dark: #121212;
+  --ak-panel-light: #fbf8f2;
+  --ak-panel-dark: #0e0e0e;
+  --ak-card-light: #ffffff;
+  --ak-card-dark: #1f1f1f;
+  --ak-raised-light: #ffffff;
+  --ak-raised-dark: #202020;
+  --ak-raised-hover-light: #f2e9dc;
+  --ak-raised-hover-dark: #2c2c2c;
+  --ak-composer-light: #ffffff;
+  --ak-composer-dark: #1f1f1f;
+  --ak-inset-light: #ede6da;
+  --ak-inset-dark: #1b1b1b;
+  --ak-control-light: #ece4d6;
+  --ak-control-dark: #282828;
+  --ak-hairline-light: #c8bda8;
+  --ak-hairline-dark: #383838;
+
+  --ak-ink-light: #1a1a18;
+  --ak-ink-dark: #f5f5f5;
+  --ak-ink-sec-light: #595449;
+  --ak-ink-sec-dark: #f5f5f5a8;
+  --ak-ink-ter-light: #645e52;
+  --ak-ink-ter-dark: #f5f5f591;
+
+  --ak-accent-light: #a05f25;
+  --ak-accent-dark: #1084fe;
+  --ak-accent-text-light: #8b4e1a;
+  --ak-accent-text-dark: #7fc0ff;
+  --ak-focus-light: #96551f;
+  --ak-focus-dark: #459ffe;
+
+  --ak-success-light: #2d663a;
+  --ak-success-dark: #38d591;
+  --ak-warning-light: #8a5600;
+  --ak-warning-dark: #ff9800;
+  --ak-danger-light: #a33a32;
+  --ak-danger-dark: #ff5667;
+
+  --ak-user-bubble-light: #f2e9dc;
+  --ak-user-bubble-dark: #2a2d34;
+  --ak-user-ink-light: #1a1a18;
+  --ak-user-ink-dark: #f5f5f5;
+
+  /* Default (light) + @media prefers-color-scheme fallback */
+  --ak-app: var(--ak-app-light);
+  --ak-panel: var(--ak-panel-light);
+  --ak-card: var(--ak-card-light);
+  --ak-raised: var(--ak-raised-light);
+  --ak-raised-hover: var(--ak-raised-hover-light);
+  --ak-composer: var(--ak-composer-light);
+  --ak-inset: var(--ak-inset-light);
+  --ak-control: var(--ak-control-light);
+  --ak-hairline: var(--ak-hairline-light);
+  --ak-ink: var(--ak-ink-light);
+  --ak-ink-secondary: var(--ak-ink-sec-light);
+  --ak-ink-tertiary: var(--ak-ink-ter-light);
+  --ak-accent: var(--ak-accent-light);
+  --ak-accent-text: var(--ak-accent-text-light);
+  --ak-focus: var(--ak-focus-light);
+  --ak-success: var(--ak-success-light);
+  --ak-warning: var(--ak-warning-light);
+  --ak-danger: var(--ak-danger-light);
+  --ak-user-bubble: var(--ak-user-bubble-light);
+  --ak-user-ink: var(--ak-user-ink-light);
+
+  @media (prefers-color-scheme: dark) {
+    --ak-app: var(--ak-app-dark);
+    --ak-panel: var(--ak-panel-dark);
+    --ak-card: var(--ak-card-dark);
+    --ak-raised: var(--ak-raised-dark);
+    --ak-raised-hover: var(--ak-raised-hover-dark);
+    --ak-composer: var(--ak-composer-dark);
+    --ak-inset: var(--ak-inset-dark);
+    --ak-control: var(--ak-control-dark);
+    --ak-hairline: var(--ak-hairline-dark);
+    --ak-ink: var(--ak-ink-dark);
+    --ak-ink-secondary: var(--ak-ink-sec-dark);
+    --ak-ink-tertiary: var(--ak-ink-ter-dark);
+    --ak-accent: var(--ak-accent-dark);
+    --ak-accent-text: var(--ak-accent-text-dark);
+    --ak-focus: var(--ak-focus-dark);
+    --ak-success: var(--ak-success-dark);
+    --ak-warning: var(--ak-warning-dark);
+    --ak-danger: var(--ak-danger-dark);
+    --ak-user-bubble: var(--ak-user-bubble-dark);
+    --ak-user-ink: var(--ak-user-ink-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --ak-app: light-dark(var(--ak-app-light), var(--ak-app-dark));
+    --ak-panel: light-dark(var(--ak-panel-light), var(--ak-panel-dark));
+    --ak-card: light-dark(var(--ak-card-light), var(--ak-card-dark));
+    --ak-raised: light-dark(var(--ak-raised-light), var(--ak-raised-dark));
+    --ak-raised-hover: light-dark(var(--ak-raised-hover-light), var(--ak-raised-hover-dark));
+    --ak-composer: light-dark(var(--ak-composer-light), var(--ak-composer-dark));
+    --ak-inset: light-dark(var(--ak-inset-light), var(--ak-inset-dark));
+    --ak-control: light-dark(var(--ak-control-light), var(--ak-control-dark));
+    --ak-hairline: light-dark(var(--ak-hairline-light), var(--ak-hairline-dark));
+    --ak-ink: light-dark(var(--ak-ink-light), var(--ak-ink-dark));
+    --ak-ink-secondary: light-dark(var(--ak-ink-sec-light), var(--ak-ink-sec-dark));
+    --ak-ink-tertiary: light-dark(var(--ak-ink-ter-light), var(--ak-ink-ter-dark));
+    --ak-accent: light-dark(var(--ak-accent-light), var(--ak-accent-dark));
+    --ak-accent-text: light-dark(var(--ak-accent-text-light), var(--ak-accent-text-dark));
+    --ak-focus: light-dark(var(--ak-focus-light), var(--ak-focus-dark));
+    --ak-success: light-dark(var(--ak-success-light), var(--ak-success-dark));
+    --ak-warning: light-dark(var(--ak-warning-light), var(--ak-warning-dark));
+    --ak-danger: light-dark(var(--ak-danger-light), var(--ak-danger-dark));
+    --ak-user-bubble: light-dark(var(--ak-user-bubble-light), var(--ak-user-bubble-dark));
+    --ak-user-ink: light-dark(var(--ak-user-ink-light), var(--ak-user-ink-dark));
+  }
+
+  --ak-edge: color-mix(in srgb, var(--ak-ink) 9%, transparent);
+  accent-color: var(--ak-accent);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+}
+
+@theme inline {
+  --color-app: var(--ak-app);
+  --color-panel: var(--ak-panel);
+  --color-card: var(--ak-card);
+  --color-raised: var(--ak-raised);
+  --color-raised-hover: var(--ak-raised-hover);
+  --color-composer: var(--ak-composer);
+  --color-inset: var(--ak-inset);
+  --color-control: var(--ak-control);
+  --color-hairline: var(--ak-hairline);
+  --color-edge: var(--ak-edge);
+  --color-ink: var(--ak-ink);
+  --color-ink-secondary: var(--ak-ink-secondary);
+  --color-ink-tertiary: var(--ak-ink-tertiary);
+  --color-accent: var(--ak-accent);
+  --color-accent-text: var(--ak-accent-text);
+  --color-focus: var(--ak-focus);
+  --color-success: var(--ak-success);
+  --color-warning: var(--ak-warning);
+  --color-danger: var(--ak-danger);
+  --color-user-bubble: var(--ak-user-bubble);
+  --color-user-ink: var(--ak-user-ink);
+  --font-mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--ak-app);
+  color: var(--ak-ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--ak-focus);
+  outline-offset: 2px;
+}
+
+/* Streaming performance rule: zero entrance animation on chat/log rows */
+.stream-row {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Accessible tablist indicator per WCAG 1.4.1 (shape + color, never box-shadow) */
+[role="tab"] {
+  position: relative;
+}
+[role="tab"][aria-selected="true"] {
+  color: var(--ak-accent-text);
+}
+[role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 3px solid var(--ak-accent);
+}
+
+/* Keep scroll inside modal dialogs without chaining to underlying page */
+dialog:modal {
+  overscroll-behavior: contain;
+  background: var(--ak-card);
+  color: var(--ak-ink);
+  border: 1px solid var(--ak-hairline);
+  border-radius: 14px;
+  padding: 0;
+  margin: auto;
+  max-width: min(92vw, 560px);
+  width: 100%;
+  box-shadow: 0 20px 44px -16px rgb(0 0 0 / 0.45);
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.52);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

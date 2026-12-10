@@ -1,5 +1,8 @@
 target/
 dist/
+!apps/studio-web/dist/
+!apps/studio-web/dist/index.html
+apps/studio-web/node_modules/
 *.db
 *.db-wal
 *.db-shm
