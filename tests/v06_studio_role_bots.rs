@@ -71,6 +71,7 @@ async fn studio_role_bots_seed_customize_delete_and_team_routing() {
         model: Some("gpt-5.3-codex".into()),
         reasoning_effort: Some("high".into()),
         avoid_same_vendor_as: None,
+        can_delegate: false,
         built_in: false,
     };
     let after_add = save_bot(&repo, custom).unwrap();

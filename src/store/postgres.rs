@@ -15,6 +15,8 @@ const MIGRATION_SQL: &str = include_str!("../../migrations/postgres/001_init.sql
 const MIGRATION_002_SQL: &str = include_str!("../../migrations/postgres/002_quota_router.sql");
 const MIGRATION_003_SQL: &str =
     include_str!("../../migrations/postgres/003_v05_real_quota_and_live.sql");
+const MIGRATION_004_SQL: &str =
+    include_str!("../../migrations/postgres/004_v07_studio_runtime.sql");
 
 #[derive(Clone)]
 pub struct PgStore {
@@ -177,6 +179,10 @@ impl KernelStore for PgStore {
             .await
             .map_err(map_sqlx)?;
         sqlx::raw_sql(MIGRATION_003_SQL)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        sqlx::raw_sql(MIGRATION_004_SQL)
             .execute(&self.pool)
             .await
             .map_err(map_sqlx)?;

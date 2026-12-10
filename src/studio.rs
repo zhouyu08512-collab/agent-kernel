@@ -40,6 +40,8 @@ pub struct RoleBot {
     #[serde(default)]
     pub avoid_same_vendor_as: Option<String>,
     #[serde(default)]
+    pub can_delegate: bool,
+    #[serde(default)]
     pub built_in: bool,
 }
 
@@ -103,6 +105,7 @@ pub fn default_role_bots() -> Vec<RoleBot> {
             model: None,
             reasoning_effort: None,
             avoid_same_vendor_as: None,
+            can_delegate: true,
             built_in: true,
         },
         RoleBot {
@@ -116,6 +119,7 @@ pub fn default_role_bots() -> Vec<RoleBot> {
             model: None,
             reasoning_effort: None,
             avoid_same_vendor_as: None,
+            can_delegate: true,
             built_in: true,
         },
         RoleBot {
@@ -129,6 +133,7 @@ pub fn default_role_bots() -> Vec<RoleBot> {
             model: None,
             reasoning_effort: None,
             avoid_same_vendor_as: None,
+            can_delegate: true,
             built_in: true,
         },
         RoleBot {
@@ -142,6 +147,7 @@ pub fn default_role_bots() -> Vec<RoleBot> {
             model: None,
             reasoning_effort: None,
             avoid_same_vendor_as: None,
+            can_delegate: true,
             built_in: true,
         },
         RoleBot {
@@ -155,9 +161,33 @@ pub fn default_role_bots() -> Vec<RoleBot> {
             model: None,
             reasoning_effort: None,
             avoid_same_vendor_as: Some("engineer".into()),
+            can_delegate: false,
             built_in: true,
         },
     ]
+}
+
+/// Builds the fenced `.studio/memories/` recall + active `.studio/skills/` block for a coordinator turn.
+pub fn build_studio_context_prompt(repo: &Path, bot_id: &str, user_text: &str) -> String {
+    let mem = crate::memory::recall_for_prompt(repo, user_text, Utc::now().date_naive(), 4_000);
+    let skills = crate::skills_pkg::load_active_skills_for_bot(repo, bot_id);
+
+    let mut out = String::new();
+    if !mem.live_entries.is_empty() || !mem.topic_index.is_empty() {
+        out.push_str(&mem.prompt_block);
+        out.push('\n');
+    }
+    if !skills.is_empty() {
+        out.push_str("### Active Team Skills\n");
+        for sk in skills {
+            let trimmed_body: String = sk.body.chars().take(1_200).collect();
+            out.push_str(&format!(
+                "- **{} (`{}`)**:\n{}\n\n",
+                sk.title, sk.id, trimmed_body
+            ));
+        }
+    }
+    out
 }
 
 fn sanitize_thread_id(raw: &str) -> String {
@@ -736,8 +766,15 @@ pub async fn execute_studio_chat_turn(
 
             let before_dirty: Vec<String> = collect_git_dirty_files(&repo);
 
+            let shared_ctx = build_studio_context_prompt(&repo, &bot.id, &user_text);
+            let ctx_section = if shared_ctx.trim().is_empty() {
+                String::new()
+            } else {
+                format!("\n\nSHARED STUDIO CONTEXT (.studio/Memories & Active Skills):\n{shared_ctx}")
+            };
+
             let full_prompt = format!(
-                "ROLE BOT PERSONA ({name}):\n{persona}\n\nRECENT CONVERSATION TRANSCRIPT:\n{transcript}\n\nCURRENT USER MESSAGE:\n{user_text}{attach_block}",
+                "ROLE BOT PERSONA ({name}):\n{persona}{ctx_section}\n\nRECENT CONVERSATION TRANSCRIPT:\n{transcript}\n\nCURRENT USER MESSAGE:\n{user_text}{attach_block}",
                 name = bot.name,
                 persona = bot.persona_prompt,
             );

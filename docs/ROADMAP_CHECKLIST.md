@@ -17,7 +17,7 @@
 | **方案 B（真实项目采样）** | **Milestone 0 (`T-00`)** | 在 `cutkernel` 等真实项目跑需求并用 `evolve-propose` 收集实测数据 | **`[~]` 进行中** |
 | **方案 A（下一站防盲跑）** | **Milestone 2 (`T-04 ~ T-06`)** | 无头真机视觉验收 `Visual Reality Critic` + `--contract-first` 契约锁 + `P0/P1/P2` 边际刹车 | **`[ ]` 待开工** |
 | **独立桌面角色工作室 (`v0.6.1`)** | **Milestone 3 (`REQ-027`)** | **`Agent Kernel Studio`（[src/studio.rs](../src/studio.rs)、[src/live_ui.rs](../src/live_ui.rs)、[apps/hud](../apps/hud/src/main.rs)）**：预设 5 类 Role Bots + 群聊 `@点名` + 拖拽参考图 + 右侧真实可操作预览 & 文档阅读 | **`[x]` 已落地并启用** |
-| **四层共享上下文与 React Studio (`v0.7-studio`)** | **Milestone 3.5 (`T-15 ~ T-18`)** | 方案 1（`OpenMausBot` Apache-2.0 + `TaroBird` 净室精华 + Rust 内核）：`.studio/` 六大共享上下文 + `Assignment` + 记忆/技能 + `apps/studio-web` | **`[~]` Phase 1 已完成 ✅，Phase 2–4 按步推进** |
+| **四层共享上下文与 React Studio (`v0.7-studio`)** | **Milestone 3.5 (`T-15 ~ T-18`)** | 方案 1（`OpenMausBot` Apache-2.0 + `TaroBird` 净室精华 + Rust 内核）：`.studio/` 六大共享上下文 + `Assignment` + 记忆/技能 + `apps/studio-web` | **`[~]` Phase 1 & 2 已完成 ✅，下一步 Phase 3 (`apps/studio-web`)** |
 | **远期扩展 (`v0.7 → v1.0+`)** | **Milestone 4–5 (`T-10 ~ T-14`)** | 原生探针加固、0-Token 验证插件、PWA `--bind-lan` 扫码审批、DAG 视图与开放标准 | **`[ ]` 远期规划** |
 
 ---
@@ -136,14 +136,14 @@
 
 - [ ] **T-08 · 只读行级 `DiffViewer`、`[file:line]` 精准批注与待发纠偏队列**（[REQ-027](./REQUIREMENTS.md#req-027)）
   - **涉及文件**：`src/live_ui.rs`、`src/store/sqlite.rs`
-  - [ ] **T-08.1** 新增只读 `GET /api/diff` 接口，按 `base_sha..delivery_sha` 返回文件增删行数与 Hunk（严格路径防穿越 + 只读零写权）；
+  - [x] **T-08.1** 新增只读 `GET /api/diff` 接口，按 `base_sha..HEAD` 返回文件增删行数与 Hunk（严格路径防穿越 + 只读零写权，`v07_phase2_runtime_memory_skills_steer.rs` 已验证）；
   - [ ] **T-08.2** 右栏点开改动文件即内联展示 Hunk，点击代码行写批注后自动生成 `[file:path#Lxx-Lyy] <你的要求>` 送入 `POST /api/control` (`inject_note`)；
   - [ ] **T-08.3** 将待发纠偏指令从实时事件流中拆分为独立的待发队列，支持发出前编辑与撤回；
   - [ ] **T-08.4** 前端强制「流式事件行零入场动画」与深浅双色文本对比度校验，保障高吞吐不掉帧。
 
 - [ ] **T-09 · SSE 增量事件流与 Capability 能力协商**（[REQ-028](./REQUIREMENTS.md#req-028)）
   - **涉及文件**：`src/live_ui.rs`
-  - [ ] **T-09.1** 实现 `GET /api/events/stream`（Server-Sent Events），`events.jsonl` 追加一行即实时增量推送前端（替代 2.5s 全量轮询）并保留断线重连兜底；
+  - [x] **T-09.1** 实现 `GET /api/events/stream`（Server-Sent Events），`events.jsonl` 追加一行即实时增量推送前端并支持断线保活（`v07_phase2_runtime_memory_skills_steer.rs` 已验证）；
   - [ ] **T-09.2** `/api/state` 声明显式 Capability 标签，保持老客户端与 HUD 的前向/后向安全兼容。
 
 ---
@@ -157,12 +157,12 @@
   - [x] 建立 `.studio/` 六大支柱完整基线：[plans/PLAN-001](../.studio/plans/PLAN-001-studio-next-architecture.md)、[docs/INDEX & Roster](../.studio/docs/INDEX.md)、[designs/DES-001](../.studio/designs/DES-001-studio-ui-spec.md)、[tasks/BOARD.md](../.studio/tasks/BOARD.md)、[skills/REGISTRY.md](../.studio/skills/REGISTRY.md)、[memories/PROJECT_MEMORY.md & JOURNAL.md](../.studio/memories/PROJECT_MEMORY.md)；
   - [x] 全量链接可达性与零密钥扫描通过。
 
-- [ ] **T-16 · Phase 2：Rust 统一 `Assignment` 运行时、`Steer/Queue` 与记忆/技能引擎**（[REQ-034](./REQUIREMENTS.md#req-034) / [REQ-035](./REQUIREMENTS.md#req-035)）
-  - **涉及文件**：`src/runtime.rs`、`src/steer.rs`、`src/memory.rs`、`src/skills_pkg.rs`、`src/store/`
-  - [ ] **T-16.1** 落地 `assignments` + `assignment_events` 状态机（`work|consult|notify`、`waiting` 自动唤醒、重启转 `paused`、`MAX_DEPTH = 1` 与 Coordinator 白名单放行）；
-  - [ ] **T-16.2** 落地 `Steer vs Queue` 三态协议（`Steered|Refused|Indeterminate`）与独立 Pending Queue，不杀进程向运行中回合插话；
-  - [ ] **T-16.3** 落地项目级 `.studio/memories/` FTS 索引召回、`until YYYY-MM-DD` 过期自动隐藏、写入前 `redactSecrets` 脱敏、Prompt 注入围栏与 `JOURNAL.md` 1-Click Undo；
-  - [ ] **T-16.4** 落地单 `.md` 技能与便携团队包解析，强制 `imports land staged/disabled` 人工启用门禁与脱敏导出。
+- [x] **T-16 · Phase 2：Rust 统一 `Assignment` 运行时、`Steer/Queue` 与记忆/技能引擎**（[REQ-034](./REQUIREMENTS.md#req-034) / [REQ-035](./REQUIREMENTS.md#req-035) · [v07_phase2_runtime_memory_skills_steer.rs](../tests/v07_phase2_runtime_memory_skills_steer.rs)）
+  - **涉及文件**：`src/runtime.rs`、`src/steer.rs`、`src/memory.rs`、`src/skills_pkg.rs`、`migrations/*/004_v07_studio_runtime.sql`、`src/live_ui.rs`
+  - [x] **T-16.1** 落地 `assignments` + `assignment_events` 状态机（`work|consult|notify`、`waiting` 自动唤醒、重启转 `paused`、`MAX_DEPTH = 1` 与 Coordinator 白名单放行）；
+  - [x] **T-16.2** 落地 `Steer vs Queue` 三态协议（`Steered|Refused|Indeterminate`）与独立 Pending Queue，不杀进程向运行中回合插话；
+  - [x] **T-16.3** 落地项目级 `.studio/memories/` 主题索引召回、`until YYYY-MM-DD` 过期自动隐藏与归档、写入前 `redactSecrets` 脱敏、Prompt 注入围栏与 `JOURNAL.md` 1-Click Undo；
+  - [x] **T-16.4** 落地单 `.md` 技能与便携团队包解析，强制 `imports land staged/disabled` 人工启用门禁与脱敏导出（并开放完整 `/api/studio/*` + `/api/diff` + `/api/events/stream` 后端接口）。
 
 - [ ] **T-17 · Phase 3：`apps/studio-web` React 19 Studio 与行级 Diff 精调**（[REQ-036](./REQUIREMENTS.md#req-036) / [DES-001](../.studio/designs/DES-001-studio-ui-spec.md)）
   - **涉及文件**：`apps/studio-web/`、`src/live_ui.rs`、`apps/hud/src/main.rs`

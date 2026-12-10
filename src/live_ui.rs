@@ -10,8 +10,20 @@ use tokio::process::Command;
 use tokio::sync::{oneshot, RwLock};
 
 use crate::domain::{KernelError, Result};
+use crate::memory::{
+    append_memory_entry, list_memory_journal, parse_memory_entries, recall_for_prompt,
+    tidy_expired_to_archive, undo_journal_entry,
+};
 use crate::quota::{QuotaLedger, SlotSnapshot};
+use crate::runtime::{
+    AssignmentMode, AssignmentRuntime, AssignmentStatus, EnqueueAssignmentRequest,
+};
 use crate::setup::{list_registered_projects, register_project};
+use crate::skills_pkg::{
+    deny_and_remove_staged_skill, export_sanitized_team_package, import_skill_markdown,
+    list_skills, set_skill_status, SkillStatus,
+};
+use crate::steer::SteerBroker;
 use crate::store::sqlite::{ControlCommandRecord, GateStatus, SqliteStore, TaskGateRecord};
 use crate::store::KernelStore;
 use crate::studio::{
@@ -2195,6 +2207,269 @@ struct StudioBotDeleteBody {
     id: String,
 }
 
+#[derive(Deserialize)]
+struct StudioAssignmentCreateBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default = "default_origin_person")]
+    origin: String,
+    #[serde(default)]
+    requester_bot_id: Option<String>,
+    assignee_bot_id: String,
+    #[serde(default = "default_team_thread")]
+    thread_id: String,
+    #[serde(default)]
+    in_room: bool,
+    #[serde(default = "default_assignment_mode_str")]
+    mode: String,
+    title: String,
+    brief: String,
+    #[serde(default)]
+    rework: bool,
+}
+
+fn default_origin_person() -> String {
+    "person".to_string()
+}
+
+fn default_assignment_mode_str() -> String {
+    "work".to_string()
+}
+
+#[derive(Deserialize)]
+struct StudioAssignmentTransitionBody {
+    id: String,
+    action: String, // "admit" | "transition" | "wake"
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default = "default_actor_human")]
+    actor: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    result_summary: Option<String>,
+    #[serde(default)]
+    busy_bots: Vec<String>,
+}
+
+fn default_actor_human() -> String {
+    "human".to_string()
+}
+
+#[derive(Deserialize)]
+struct StudioQueueBody {
+    action: String, // "enqueue" | "edit" | "delete" | "reorder"
+    #[serde(default = "default_team_thread")]
+    thread_id: String,
+    #[serde(default)]
+    item_id: Option<String>,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    attachments: Vec<String>,
+    #[serde(default)]
+    ordered_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct StudioSteerBody {
+    #[serde(default = "default_team_thread")]
+    thread_id: String,
+    #[serde(default)]
+    item_id: Option<String>,
+    #[serde(default)]
+    text: String,
+    #[serde(default = "default_steer_timeout")]
+    timeout_ms: u64,
+}
+
+fn default_steer_timeout() -> u64 {
+    2500
+}
+
+#[derive(Deserialize)]
+struct StudioMemoryBody {
+    action: String, // "append" | "tidy"
+    #[serde(default = "default_actor_human")]
+    actor: String,
+    #[serde(default = "default_memory_source")]
+    source: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    until_date: Option<String>,
+}
+
+fn default_memory_source() -> String {
+    "studio".to_string()
+}
+
+#[derive(Deserialize)]
+struct StudioMemoryUndoBody {
+    entry_id: String,
+}
+
+#[derive(Deserialize)]
+struct StudioSkillImportBody {
+    raw_markdown: String,
+    #[serde(default = "default_skill_source")]
+    source_label: String,
+}
+
+fn default_skill_source() -> String {
+    "imported-skill".to_string()
+}
+
+#[derive(Deserialize)]
+struct StudioSkillStatusBody {
+    slug_or_id: String,
+    status: String, // "active" | "disabled" | "deny"
+}
+
+async fn get_or_init_store(
+    active_repo: &Arc<RwLock<PathBuf>>,
+    store_lock: &Arc<RwLock<Option<SqliteStore>>>,
+) -> Option<SqliteStore> {
+    if let Some(existing) = store_lock.read().await.clone() {
+        return Some(existing);
+    }
+    let repo = active_repo.read().await.clone();
+    let ak_dir = repo.join(".agent-kernel");
+    let _ = tokio::fs::create_dir_all(&ak_dir).await;
+    let db_url = format!("sqlite://{}", ak_dir.join("kernel.db").display());
+    if let Ok(new_store) = SqliteStore::connect(&db_url).await {
+        let _ = new_store.migrate().await;
+        let mut guard = store_lock.write().await;
+        *guard = Some(new_store.clone());
+        return Some(new_store);
+    }
+    None
+}
+
+fn list_md_names(dir: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("md") {
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string)
+            } else {
+                None
+            }
+        })
+        .collect();
+    items.sort();
+    items
+}
+
+fn is_safe_git_ref(r: &str) -> bool {
+    !r.is_empty()
+        && !r.starts_with('-')
+        && r.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-' | '~' | '^'))
+}
+
+async fn build_read_only_diff_json(repo: &Path, base_ref: Option<&str>) -> serde_json::Value {
+    let target_ref = base_ref
+        .filter(|r| is_safe_git_ref(r))
+        .unwrap_or("HEAD")
+        .to_string();
+
+    let numstat_out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["diff", "--numstat", &target_ref])
+        .output()
+        .await;
+    let mut stats_map: HashMap<String, (usize, usize)> = HashMap::new();
+    if let Ok(out) = numstat_out {
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut cols = line.split('\t');
+                let add = cols
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let del = cols
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if let Some(p) = cols.next() {
+                    if !is_forbidden_preview_rel(p) {
+                        stats_map.insert(p.to_string(), (add, del));
+                    }
+                }
+            }
+        }
+    }
+
+    let diff_out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["diff", "--unified=3", "--no-color", &target_ref])
+        .output()
+        .await;
+
+    let mut files: Vec<serde_json::Value> = Vec::new();
+    if let Ok(out) = diff_out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut cur_path: Option<String> = None;
+            let mut cur_lines: Vec<String> = Vec::new();
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("diff --git ") {
+                    if let Some(p) = cur_path.take() {
+                        if !is_forbidden_preview_rel(&p) {
+                            let (additions, deletions) =
+                                stats_map.get(&p).copied().unwrap_or((0, 0));
+                            files.push(serde_json::json!({
+                                "path": p,
+                                "additions": additions,
+                                "deletions": deletions,
+                                "hunk": cur_lines.join("\n"),
+                            }));
+                        }
+                    }
+                    cur_lines.clear();
+                    let next_path = rest
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|s| s.strip_prefix("b/"))
+                        .unwrap_or(rest)
+                        .to_string();
+                    cur_path = Some(next_path);
+                } else if cur_path.is_some() {
+                    cur_lines.push(line.to_string());
+                }
+            }
+            if let Some(p) = cur_path {
+                if !is_forbidden_preview_rel(&p) {
+                    let (additions, deletions) = stats_map.get(&p).copied().unwrap_or((0, 0));
+                    files.push(serde_json::json!({
+                        "path": p,
+                        "additions": additions,
+                        "deletions": deletions,
+                        "hunk": cur_lines.join("\n"),
+                    }));
+                }
+            }
+        }
+    }
+
+    serde_json::json!({
+        "base_ref": target_ref,
+        "read_only": true,
+        "files": files,
+    })
+}
+
 fn render_studio_html(preview_port: u16, control_token: &str) -> String {
     let tok_json = serde_json::to_string(control_token).unwrap_or_else(|_| "\"\"".to_string());
     let boot = format!(
@@ -3489,15 +3764,27 @@ setInterval(refreshStudioMeta, 6000);
 </html>
 "##;
 
-async fn handle_control_connection(
-    mut stream: TcpStream,
+#[derive(Clone)]
+struct ControlServerCtx {
     active_repo: Arc<RwLock<PathBuf>>,
     store_lock: Arc<RwLock<Option<SqliteStore>>>,
     run_states: StudioRunMap,
+    steer_broker: SteerBroker,
     control_port: u16,
     preview_port: u16,
     control_token: String,
-) {
+}
+
+async fn handle_control_connection(mut stream: TcpStream, ctx: ControlServerCtx) {
+    let ControlServerCtx {
+        active_repo,
+        store_lock,
+        run_states,
+        steer_broker,
+        control_port,
+        preview_port,
+        control_token,
+    } = ctx;
     let Some(req) = read_http_request(&mut stream).await else {
         return;
     };
@@ -3942,6 +4229,844 @@ async fn handle_control_connection(
         return;
     }
 
+    if req.method == "GET" && req.path == "/api/studio/context" {
+        let repo = active_repo.read().await.clone();
+        let studio_root = repo.join(".studio");
+        let plans = list_md_names(&studio_root.join("plans"));
+        let docs = list_md_names(&studio_root.join("docs"));
+        let designs = list_md_names(&studio_root.join("designs"));
+        let tasks = list_md_names(&studio_root.join("tasks"));
+        let skills = list_skills(&repo);
+        let core_mem =
+            std::fs::read_to_string(studio_root.join("memories").join("PROJECT_MEMORY.md"))
+                .unwrap_or_default();
+        let mem_entries = parse_memory_entries(&core_mem, Utc::now().date_naive());
+        let body = serde_json::to_vec(&serde_json::json!({
+            "initialized": studio_root.is_dir(),
+            "plans": plans,
+            "docs": docs,
+            "designs": designs,
+            "tasks": tasks,
+            "skills": skills.iter().map(|s| serde_json::json!({
+                "id": s.id,
+                "slug": s.slug,
+                "title": s.title,
+                "status": s.status,
+                "rel_path": s.rel_path,
+            })).collect::<Vec<_>>(),
+            "memories_count": mem_entries.iter().filter(|e| !e.expired).count(),
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/assignments" {
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        let rt = AssignmentRuntime::new(store.pool());
+        let aid = query_param(req.query.as_deref(), "id");
+        let assignee = query_param(req.query.as_deref(), "assignee");
+        let status_q = query_param(req.query.as_deref(), "status")
+            .and_then(|s| AssignmentStatus::from_str_checked(&s).ok());
+        let assignments = rt
+            .list_assignments(status_q, assignee.as_deref())
+            .await
+            .unwrap_or_default();
+        let events = match aid {
+            Some(ref id) => rt.list_events(id).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let body = serde_json::to_vec(&serde_json::json!({
+            "assignments": assignments,
+            "events": events,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/assignments" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioAssignmentCreateBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid assignment payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        let bots = load_bots(&repo);
+        let can_delegate = parsed
+            .requester_bot_id
+            .as_deref()
+            .and_then(|rid| bots.iter().find(|b| b.id == rid))
+            .is_some_and(|b| b.can_delegate);
+        let Ok(mode) = AssignmentMode::from_str_checked(&parsed.mode) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid assignment mode"}"#,
+            )
+            .await;
+            return;
+        };
+        let rt = AssignmentRuntime::new(store.pool());
+        match rt
+            .enqueue(EnqueueAssignmentRequest {
+                root_id: parsed.root_id,
+                parent_id: parsed.parent_id,
+                origin: parsed.origin,
+                requester_bot_id: parsed.requester_bot_id,
+                requester_can_delegate: can_delegate,
+                assignee_bot_id: parsed.assignee_bot_id,
+                thread_id: parsed.thread_id,
+                in_room: parsed.in_room,
+                mode,
+                title: parsed.title,
+                brief: parsed.brief,
+                rework: parsed.rework,
+            })
+            .await
+        {
+            Ok(outcome) => {
+                let body = serde_json::to_vec(&outcome).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "201 Created",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/assignments/transition" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioAssignmentTransitionBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid transition payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        let rt = AssignmentRuntime::new(store.pool());
+        let res = match parsed.action.as_str() {
+            "admit" => rt
+                .admit_or_wait(&parsed.id, &parsed.busy_bots)
+                .await
+                .map(|a| serde_json::json!({ "assignment": a })),
+            "wake" => rt
+                .wake_waiting_for(&parsed.id)
+                .await
+                .map(|list| serde_json::json!({ "woken": list })),
+            _ => {
+                let Some(st_str) = parsed.status.as_deref() else {
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &sec_headers,
+                        br#"{"error":"missing status"}"#,
+                    )
+                    .await;
+                    return;
+                };
+                match AssignmentStatus::from_str_checked(st_str) {
+                    Ok(st) => rt
+                        .transition(
+                            &parsed.id,
+                            st,
+                            &parsed.actor,
+                            &parsed.detail,
+                            parsed.result_summary,
+                            None,
+                        )
+                        .await
+                        .map(|a| serde_json::json!({ "assignment": a })),
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        match res {
+            Ok(val) => {
+                let body = serde_json::to_vec(&val).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/queue" {
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        let tid = query_param(req.query.as_deref(), "thread_id").unwrap_or_else(|| "team".into());
+        let items = steer_broker
+            .list_queue(store.pool(), &tid)
+            .await
+            .unwrap_or_default();
+        let active = steer_broker.is_turn_active(&tid).await;
+        let body = serde_json::to_vec(&serde_json::json!({
+            "thread_id": tid,
+            "turn_active": active,
+            "items": items,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/queue" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioQueueBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid queue payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        let res: Result<serde_json::Value> = match parsed.action.as_str() {
+            "enqueue" => steer_broker
+                .enqueue(
+                    store.pool(),
+                    &parsed.thread_id,
+                    &parsed.text,
+                    parsed.attachments,
+                )
+                .await
+                .map(|item| serde_json::json!({ "item": item })),
+            "edit" => {
+                let id = parsed.item_id.unwrap_or_default();
+                steer_broker
+                    .edit_item(store.pool(), &id, &parsed.text)
+                    .await
+                    .map(|item| serde_json::json!({ "item": item }))
+            }
+            "delete" => {
+                let id = parsed.item_id.unwrap_or_default();
+                steer_broker
+                    .delete_item(store.pool(), &id)
+                    .await
+                    .map(|deleted| serde_json::json!({ "deleted": deleted }))
+            }
+            "reorder" => steer_broker
+                .reorder_queue(store.pool(), &parsed.thread_id, &parsed.ordered_ids)
+                .await
+                .map(|items| serde_json::json!({ "items": items })),
+            other => Err(KernelError::StoreError(format!(
+                "unknown queue action '{other}'"
+            ))),
+        };
+        match res {
+            Ok(val) => {
+                let body = serde_json::to_vec(&val).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/steer" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioSteerBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid steer payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let Some(store) = get_or_init_store(&active_repo, &store_lock).await else {
+            write_http_response(
+                &mut stream,
+                "503 Service Unavailable",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"store unavailable"}"#,
+            )
+            .await;
+            return;
+        };
+        match steer_broker
+            .steer_turn(
+                store.pool(),
+                &parsed.thread_id,
+                parsed.item_id.as_deref(),
+                &parsed.text,
+                parsed.timeout_ms,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                let body = serde_json::to_vec(&outcome).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/memories" {
+        let repo = active_repo.read().await.clone();
+        let q = query_param(req.query.as_deref(), "q").unwrap_or_default();
+        let recalled = recall_for_prompt(&repo, &q, Utc::now().date_naive(), 6_000);
+        let journal = list_memory_journal(&repo);
+        let body = serde_json::to_vec(&serde_json::json!({
+            "recall": recalled,
+            "journal": journal,
+        }))
+        .unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/memories" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioMemoryBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid memory payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        let res: Result<serde_json::Value> = match parsed.action.as_str() {
+            "append" => append_memory_entry(
+                &repo,
+                &parsed.actor,
+                &parsed.source,
+                &parsed.text,
+                parsed.until_date.as_deref(),
+            )
+            .map(|(entry, journal)| serde_json::json!({ "entry": entry, "journal": journal })),
+            "tidy" => tidy_expired_to_archive(&repo, &parsed.actor, Utc::now().date_naive())
+                .map(|archived| serde_json::json!({ "archived": archived })),
+            other => Err(KernelError::StoreError(format!(
+                "unknown memory action '{other}'"
+            ))),
+        };
+        match res {
+            Ok(val) => {
+                let body = serde_json::to_vec(&val).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/memories/undo" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioMemoryUndoBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid memory undo payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match undo_journal_entry(&repo, &parsed.entry_id) {
+            Ok(rec) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "undone": rec })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/skills" {
+        let repo = active_repo.read().await.clone();
+        let skills = list_skills(&repo);
+        let body = serde_json::to_vec(&serde_json::json!({ "skills": skills })).unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/skills/import" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioSkillImportBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid skill import payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        match import_skill_markdown(&repo, &parsed.raw_markdown, &parsed.source_label) {
+            Ok(skill) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "skill": skill })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "201 Created",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "POST" && req.path == "/api/studio/skills/status" {
+        if let Err((status, msg)) = check_write_auth(&req, control_port, &control_token) {
+            write_http_response(&mut stream, status, "application/json", &sec_headers, msg).await;
+            return;
+        }
+        let Ok(parsed) = serde_json::from_slice::<StudioSkillStatusBody>(&req.body) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"invalid skill status payload"}"#,
+            )
+            .await;
+            return;
+        };
+        let repo = active_repo.read().await.clone();
+        if parsed.status.eq_ignore_ascii_case("deny") {
+            match deny_and_remove_staged_skill(&repo, &parsed.slug_or_id) {
+                Ok(removed) => {
+                    let body = serde_json::to_vec(&serde_json::json!({ "denied": removed }))
+                        .unwrap_or_default();
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        &sec_headers,
+                        &body,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                        .unwrap_or_default();
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        &sec_headers,
+                        &body,
+                    )
+                    .await;
+                }
+            }
+            return;
+        }
+        let Ok(target) = SkillStatus::from_str_checked(&parsed.status) else {
+            write_http_response(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                &sec_headers,
+                br#"{"error":"unknown skill status"}"#,
+            )
+            .await;
+            return;
+        };
+        match set_skill_status(&repo, &parsed.slug_or_id, target) {
+            Ok(skill) => {
+                let body =
+                    serde_json::to_vec(&serde_json::json!({ "skill": skill })).unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/studio/skills/export" {
+        let repo = active_repo.read().await.clone();
+        let bots = load_bots(&repo);
+        match export_sanitized_team_package(&repo, &bots) {
+            Ok(md) => {
+                write_http_response(
+                    &mut stream,
+                    "200 OK",
+                    "text/markdown; charset=utf-8",
+                    &sec_headers,
+                    md.as_bytes(),
+                )
+                .await;
+            }
+            Err(e) => {
+                let body = serde_json::to_vec(&serde_json::json!({ "error": e.to_string() }))
+                    .unwrap_or_default();
+                write_http_response(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    "application/json",
+                    &sec_headers,
+                    &body,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/diff" {
+        let repo = active_repo.read().await.clone();
+        let base_ref = query_param(req.query.as_deref(), "base");
+        let payload = build_read_only_diff_json(&repo, base_ref.as_deref()).await;
+        let body = serde_json::to_vec(&payload).unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/events/stream" {
+        let repo = active_repo.read().await.clone();
+        let once = query_param(req.query.as_deref(), "once").as_deref() == Some("1");
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\n\r\n";
+        if stream.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        let live_state = read_live_state(&repo).ok().flatten();
+        let rs = run_states
+            .read()
+            .await
+            .get(&repo.display().to_string())
+            .cloned()
+            .unwrap_or_default();
+        let snap = serde_json::json!({
+            "repo": repo.display().to_string(),
+            "live_state": live_state,
+            "run_state": rs,
+        });
+        let snap_evt = format!("event: snapshot\ndata: {}\n\n", snap);
+        if stream.write_all(snap_evt.as_bytes()).await.is_err() {
+            return;
+        }
+
+        let events_path = repo.join(".agent-kernel").join("live").join("events.jsonl");
+        let mut sent_lines = 0usize;
+        if let Ok(raw) = std::fs::read_to_string(&events_path) {
+            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+                let evt = format!("event: delta\ndata: {line}\n\n");
+                if stream.write_all(evt.as_bytes()).await.is_err() {
+                    return;
+                }
+                sent_lines += 1;
+            }
+        }
+        let _ = stream.flush().await;
+        if once {
+            let _ = stream.shutdown().await;
+            return;
+        }
+
+        for tick in 0..120u32 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let cur_repo = active_repo.read().await.clone();
+            let ev_path = cur_repo
+                .join(".agent-kernel")
+                .join("live")
+                .join("events.jsonl");
+            if let Ok(raw) = std::fs::read_to_string(&ev_path) {
+                let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+                if lines.len() > sent_lines {
+                    for line in &lines[sent_lines..] {
+                        let evt = format!("event: delta\ndata: {line}\n\n");
+                        if stream.write_all(evt.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                    sent_lines = lines.len();
+                    let _ = stream.flush().await;
+                }
+            }
+            if tick % 10 == 9 && stream.write_all(b": keepalive\n\n").await.is_err() {
+                return;
+            }
+        }
+        let _ = stream.shutdown().await;
+        return;
+    }
+
     if req.method == "GET" && req.path == "/api/summary" {
         let current_repo = active_repo.read().await.clone();
         let target_repo = query_param(req.query.as_deref(), "repo")
@@ -4312,6 +5437,9 @@ pub async fn start_dual_port_servers(
     let store = SqliteStore::connect(&db_url).await.ok();
     if let Some(ref s) = store {
         let _ = s.migrate().await;
+        let _ = AssignmentRuntime::new(s.pool())
+            .pause_unfinished_on_boot()
+            .await;
     }
     let store_lock = Arc::new(RwLock::new(store));
 
@@ -4321,6 +5449,7 @@ pub async fn start_dual_port_servers(
     let repo_prev = Arc::clone(&active_repo);
     let tok_ctrl = control_token.clone();
     let run_states: StudioRunMap = Arc::new(RwLock::new(HashMap::new()));
+    let steer_broker = SteerBroker::new();
 
     tokio::spawn(async move {
         loop {
@@ -4328,19 +5457,16 @@ pub async fn start_dual_port_servers(
                 _ = &mut shutdown_rx => break,
                 res = control_listener.accept() => {
                     if let Ok((stream, _)) = res {
-                        let r = Arc::clone(&repo_ctrl);
-                        let s = Arc::clone(&store_lock);
-                        let rs = Arc::clone(&run_states);
-                        let t = tok_ctrl.clone();
-                        tokio::spawn(handle_control_connection(
-                            stream,
-                            r,
-                            s,
-                            rs,
-                            actual_control_port,
-                            actual_preview_port,
-                            t,
-                        ));
+                        let ctx = ControlServerCtx {
+                            active_repo: Arc::clone(&repo_ctrl),
+                            store_lock: Arc::clone(&store_lock),
+                            run_states: Arc::clone(&run_states),
+                            steer_broker: steer_broker.clone(),
+                            control_port: actual_control_port,
+                            preview_port: actual_preview_port,
+                            control_token: tok_ctrl.clone(),
+                        };
+                        tokio::spawn(handle_control_connection(stream, ctx));
                     }
                 }
                 res = preview_listener.accept() => {

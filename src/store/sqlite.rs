@@ -19,6 +19,7 @@ const MIGRATION_SQL: &str = include_str!("../../migrations/sqlite/001_init.sql")
 const MIGRATION_002_SQL: &str = include_str!("../../migrations/sqlite/002_quota_router.sql");
 const MIGRATION_003_SQL: &str =
     include_str!("../../migrations/sqlite/003_v05_real_quota_and_live.sql");
+const MIGRATION_004_SQL: &str = include_str!("../../migrations/sqlite/004_v07_studio_runtime.sql");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -437,6 +438,10 @@ impl KernelStore for SqliteStore {
             .await
             .map_err(map_sqlx)?;
         sqlx::raw_sql(MIGRATION_003_SQL)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        sqlx::raw_sql(MIGRATION_004_SQL)
             .execute(&self.pool)
             .await
             .map_err(map_sqlx)?;

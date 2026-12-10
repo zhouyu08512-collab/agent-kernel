@@ -56,6 +56,9 @@ pub enum KernelError {
 
     #[error("network offline: {0}")]
     NetworkOffline(String),
+
+    #[error("policy violation: {0}")]
+    PolicyViolation(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

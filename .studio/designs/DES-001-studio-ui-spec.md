@@ -86,6 +86,13 @@ updated_at: 2026-12-10
 
 ---
 
+## 五、85% 固定 React 外壳 + 15% A2UI v1.0 动态卡片切分边界
+
+- **85% 主界面（直接 React 19 + Tailwind）**：左栏导航、消息流、Pending Queue & `Steer`、右栏 `17421` 预览与只读行级 `DiffViewer`、`⌘K` 命令面板等强交互固定结构。
+- **15% 对话内动态交互卡（`<A2uiCardRenderer />` 复用 A2UI v1.0 白名单 JSON）**：Gate 1 放行卡、需求歧义二选一卡、Staged Skill 启用审批卡、熔断处置卡及未来任意新技能动态生成的表单/对照卡，均通过白名单组件渲染，兼具零注入安全性与未来免改前端扩展性。
+
+---
+
 ## 四、验收标准（Phase 3 完成门槛）
 - [ ] `apps/studio-web` 构建产物可由 `agent-kernel` 单二进制直接伺服（零运行时 Node.js 依赖）；
 - [ ] `agent-kernel-hud` 独立桌面窗完整承载新版 Studio，`Simple` 与 `Advanced` 切换无布局跳动；
