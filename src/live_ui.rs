@@ -14,6 +14,7 @@ use crate::quota::{QuotaLedger, SlotSnapshot};
 use crate::setup::{list_registered_projects, register_project};
 use crate::store::sqlite::{ControlCommandRecord, SqliteStore};
 use crate::store::KernelStore;
+use crate::telemetry::{propose_evolutions, EvolutionProposal};
 
 /// Returns `true` when `AGENT_KERNEL_LANG` or OS locale environment indicates Chinese (`zh*`).
 pub fn is_zh_locale() -> bool {
@@ -651,8 +652,156 @@ struct ControlStatePayload {
     live_state: Option<LiveTaskState>,
     recent_events: Vec<LiveEvent>,
     snapshots: Vec<SlotSnapshot>,
+    evolution_proposals: Vec<EvolutionProposal>,
     preview_origin: String,
     control_origin: String,
+}
+
+/// Builds a Google A2UI v1.0 declarative JSON message stream (`createSurface`,
+/// `updateComponents`, `updateDataModel`) for strict catalog rendering without raw HTML/JS injection.
+pub fn build_a2ui_surface_messages(
+    active_repo: &Path,
+    live_state: Option<&LiveTaskState>,
+    snapshots: &[SlotSnapshot],
+    proposals: &[EvolutionProposal],
+    preview_port: u16,
+) -> serde_json::Value {
+    let preview_url = format!("http://127.0.0.1:{preview_port}/");
+    let min_headroom = snapshots
+        .iter()
+        .map(|s| s.headroom_pct)
+        .min()
+        .unwrap_or(100);
+    let task_id = live_state.map(|s| s.task_id.as_str()).unwrap_or("idle");
+    let stage = live_state.map(|s| s.stage.as_str()).unwrap_or("idle");
+    let goal = live_state
+        .map(|s| s.goal.as_str())
+        .unwrap_or("No active task in repository");
+    let verdict = live_state
+        .and_then(|s| s.verdict.as_deref())
+        .unwrap_or("pending");
+    let score_text = live_state
+        .and_then(|s| s.score)
+        .map(|v| format!("{v:.2}"))
+        .unwrap_or_else(|| "-".to_string());
+    let top_evo = proposals
+        .first()
+        .map(|p| format!("[{}] {} ({})", p.priority, p.friction_code, p.occurrences))
+        .unwrap_or_else(|| "No telemetry friction hotspots".to_string());
+
+    serde_json::json!([
+        {
+            "version": "v1.0",
+            "createSurface": {
+                "surfaceId": "mission_control",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
+            }
+        },
+        {
+            "version": "v1.0",
+            "updateComponents": {
+                "surfaceId": "mission_control",
+                "components": [
+                    {
+                        "id": "root",
+                        "component": "Column",
+                        "children": ["taskCard", "quotaCard", "actionsRow"]
+                    },
+                    {
+                        "id": "taskCard",
+                        "component": "Card",
+                        "title": "Active Swarm Surface",
+                        "children": ["goalText", "stageBadge", "evolutionText"]
+                    },
+                    {
+                        "id": "goalText",
+                        "component": "Text",
+                        "text": { "@path": "/task/goal" }
+                    },
+                    {
+                        "id": "stageBadge",
+                        "component": "Badge",
+                        "label": { "@path": "/task/summaryLine" }
+                    },
+                    {
+                        "id": "evolutionText",
+                        "component": "Text",
+                        "text": { "@path": "/evolution/topSummary" }
+                    },
+                    {
+                        "id": "quotaCard",
+                        "component": "Card",
+                        "title": "Pool Minimum Headroom",
+                        "children": ["headroomProgress"]
+                    },
+                    {
+                        "id": "headroomProgress",
+                        "component": "Progress",
+                        "value": { "@path": "/quotas/minHeadroomPct" },
+                        "max": 100
+                    },
+                    {
+                        "id": "actionsRow",
+                        "component": "Row",
+                        "children": ["pauseBtn", "resumeBtn", "acceptBtn", "previewLink"]
+                    },
+                    {
+                        "id": "pauseBtn",
+                        "component": "Button",
+                        "label": "Pause",
+                        "action": { "type": "control", "controlAction": "pause" }
+                    },
+                    {
+                        "id": "resumeBtn",
+                        "component": "Button",
+                        "label": "Resume",
+                        "action": { "type": "control", "controlAction": "resume" }
+                    },
+                    {
+                        "id": "acceptBtn",
+                        "component": "Button",
+                        "label": "Accept Current",
+                        "action": { "type": "control", "controlAction": "accept_current" }
+                    },
+                    {
+                        "id": "previewLink",
+                        "component": "Link",
+                        "label": "Open Isolated Preview",
+                        "href": { "@path": "/repo/previewUrl" }
+                    }
+                ]
+            }
+        },
+        {
+            "version": "v1.0",
+            "updateDataModel": {
+                "surfaceId": "mission_control",
+                "path": "/",
+                "value": {
+                    "repo": {
+                        "path": active_repo.display().to_string(),
+                        "previewUrl": preview_url
+                    },
+                    "task": {
+                        "id": task_id,
+                        "stage": stage,
+                        "goal": goal,
+                        "verdict": verdict,
+                        "score": score_text,
+                        "summaryLine": format!("task={task_id} · stage={stage} · verdict={verdict} · score={score_text}")
+                    },
+                    "quotas": {
+                        "minHeadroomPct": min_headroom,
+                        "slotCount": snapshots.len()
+                    },
+                    "evolution": {
+                        "proposalCount": proposals.len(),
+                        "topSummary": top_evo
+                    }
+                }
+            }
+        }
+    ])
 }
 
 const MISSION_CONTROL_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
@@ -749,168 +898,558 @@ fn render_mission_control_html(preview_port: u16, control_token: &str) -> String
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0b0f17">
+<meta name="color-scheme" content="light dark">
+<script>try{{document.querySelector('meta[name="color-scheme"]').content=localStorage.getItem("color-scheme")??"light dark"}}catch(_){{}}</script>
 <title>agent-kernel Mission Control</title>
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style>
   :root {{
-    --bg: #0b0f17; --card: #121826; --card2: #0f1522; --border: #1f2937;
-    --text: #f1f5f9; --muted: #94a3b8; --accent: #38bdf8;
-    --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
+    color-scheme: light dark;
+    &:has(> head > meta[name="color-scheme"][content="dark"]) {{
+      color-scheme: dark;
+    }}
+    &:has(> head > meta[name="color-scheme"][content="light"]) {{
+      color-scheme: light;
+    }}
+
+    --bg-light: #f5f5f7;
+    --bg-dark: #1c1c1e;
+    --surface-light: #ffffff;
+    --surface-dark: #2c2c2e;
+    --surface2-light: #f0f0f3;
+    --surface2-dark: #3a3a3c;
+    --border-light: rgba(0, 0, 0, 0.09);
+    --border-dark: rgba(255, 255, 255, 0.12);
+    --text-light: #1d1d1f;
+    --text-dark: #f5f5f7;
+    --muted-light: #6e6e73;
+    --muted-dark: #a1a1a6;
+    --track-light: #e5e5ea;
+    --track-dark: #3a3a3c;
+    --accent-light: #007aff;
+    --accent-dark: #0a84ff;
+    --green-light: #28a745;
+    --green-dark: #30d158;
+    --amber-light: #d97706;
+    --amber-dark: #ffd60a;
+    --red-light: #dc2626;
+    --red-dark: #ff453a;
+
+    --bg: var(--bg-light);
+    --surface: var(--surface-light);
+    --surface2: var(--surface2-light);
+    --border: var(--border-light);
+    --text: var(--text-light);
+    --muted: var(--muted-light);
+    --track: var(--track-light);
+    --accent: var(--accent-light);
+    --green: var(--green-light);
+    --amber: var(--amber-light);
+    --red: var(--red-light);
+
+    @media (prefers-color-scheme: dark) {{
+      --bg: var(--bg-dark);
+      --surface: var(--surface-dark);
+      --surface2: var(--surface2-dark);
+      --border: var(--border-dark);
+      --text: var(--text-dark);
+      --muted: var(--muted-dark);
+      --track: var(--track-dark);
+      --accent: var(--accent-dark);
+      --green: var(--green-dark);
+      --amber: var(--amber-dark);
+      --red: var(--red-dark);
+    }}
+
+    @supports (color: light-dark(white, black)) {{
+      --bg: light-dark(var(--bg-light), var(--bg-dark));
+      --surface: light-dark(var(--surface-light), var(--surface-dark));
+      --surface2: light-dark(var(--surface2-light), var(--surface2-dark));
+      --border: light-dark(var(--border-light), var(--border-dark));
+      --text: light-dark(var(--text-light), var(--text-dark));
+      --muted: light-dark(var(--muted-light), var(--muted-dark));
+      --track: light-dark(var(--track-light), var(--track-dark));
+      --accent: light-dark(var(--accent-light), var(--accent-dark));
+      --green: light-dark(var(--green-light), var(--green-dark));
+      --amber: light-dark(var(--amber-light), var(--amber-dark));
+      --red: light-dark(var(--red-light), var(--red-dark));
+    }}
+
+    accent-color: var(--accent);
   }}
+
   * {{ box-sizing: border-box; }}
   body {{
-    margin: 0; padding: 14px; background: var(--bg); color: var(--text);
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px; line-height: 1.45; max-width: 960px; margin-inline: auto;
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
   }}
-  .hdr {{
-    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
-    margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+
+  /* Apple macOS Sequoia / Magpie-style translucent top toolbar */
+  .topbar {{
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    min-height: 48px;
+    background: color-mix(in srgb, var(--surface) 84%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-bottom: 1px solid var(--border);
   }}
-  .brand {{ display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; }}
-  .badge {{
-    background: linear-gradient(135deg,#0ea5e9,#6366f1); color: #fff; font-weight: 800;
-    padding: 2px 7px; border-radius: 6px; font-size: 11px; letter-spacing: .04em;
+  .top-left {{ display: flex; align-items: center; gap: 8px; min-width: 0; }}
+  .brand-dot {{
+    width: 22px; height: 22px; border-radius: 6px;
+    background: var(--text); color: var(--surface);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 10px; flex-shrink: 0;
   }}
-  .hdr-actions {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; }}
-  @media (min-width: 620px) {{ .hdr-actions {{ width: auto; }} }}
+  .brand-label {{ font-weight: 600; font-size: 13px; white-space: nowrap; display: none; }}
+  @media (min-width: 720px) {{ .brand-label {{ display: inline; }} }}
   select, input, button {{
-    background: var(--card2); color: var(--text); border: 1px solid var(--border);
-    border-radius: 7px; padding: 6px 9px; font-size: 12px; font-family: inherit;
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 9px;
   }}
-  select {{ max-width: 240px; flex: 1; }}
-  button {{ cursor: pointer; font-weight: 600; transition: border-color .15s, background .15s; }}
-  button:hover {{ border-color: var(--accent); }}
-  .btn-primary {{ background: #0284c7; border-color: #0ea5e9; color: #fff; }}
-  .btn-warn {{ background: #92400e; border-color: #d97706; color: #fff; }}
-  .btn-good {{ background: #166534; border-color: #22c55e; color: #fff; }}
-  a.btn-link {{
-    display: inline-flex; align-items: center; gap: 4px; text-decoration: none;
-    background: #172554; color: #93c5fd; border: 1px solid #1d4ed8;
-    border-radius: 7px; padding: 5px 9px; font-size: 12px; font-weight: 600;
+  select.repo-pill {{
+    background: var(--surface2);
+    border-color: transparent;
+    max-width: 170px;
+    font-weight: 500;
+    border-radius: 8px;
   }}
-  .card {{
-    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 12px; margin-bottom: 10px;
+  button {{ cursor: pointer; font-weight: 500; transition: opacity .15s, background .15s; }}
+  button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible {{
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }}
-  .card-title {{
-    font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
-    color: var(--muted); font-weight: 700; margin-bottom: 8px;
-    display: flex; justify-content: space-between; align-items: center;
+
+  /* Segmented Tab Bar (single-row horizontal scroll, ARIA tabs compliant) */
+  .tablist {{
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: var(--surface2);
+    padding: 3px;
+    border-radius: 9px;
+    max-width: 100%;
   }}
-  .pill {{
-    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
-    background: #1e293b; color: var(--text);
+  .tablist::-webkit-scrollbar {{ display: none; }}
+  .tablist button[role="tab"] {{
+    flex: none;
+    position: relative;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 4px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
   }}
-  .pill.ok {{ background: rgba(34,197,94,.18); color: #4ade80; }}
-  .pill.warn {{ background: rgba(245,158,11,.2); color: #fbbf24; }}
-  .pill.err {{ background: rgba(239,68,68,.2); color: #f87171; }}
-  .quota-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }}
-  .slot-card {{ background: var(--card2); border: 1px solid var(--border); border-radius: 8px; padding: 9px; }}
-  .bar-wrap {{ height: 6px; background: #1e293b; border-radius: 99px; overflow: hidden; margin: 4px 0 6px; }}
-  .bar-fill {{ height: 100%; border-radius: 99px; transition: width .25s; }}
-  .row {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,.04); }}
-  .row:last-child {{ border-bottom: none; }}
+  .tablist button[role="tab"][aria-selected="true"] {{
+    background: var(--surface);
+    color: var(--text);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }}
+  .tablist button[role="tab"][aria-selected="true"]::after {{
+    content: "";
+    position: absolute;
+    inset: auto 10px 1px;
+    border-block-end: 2px solid var(--accent);
+  }}
+
+  .top-right {{ display: flex; align-items: center; gap: 5px; flex-shrink: 0; }}
+  .icon-btn {{
+    display: inline-flex; align-items: center; justify-content: center;
+    gap: 4px; text-decoration: none;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 999px;
+    padding: 4px 9px; font-size: 12px; font-weight: 500;
+    white-space: nowrap;
+  }}
+  .icon-btn:hover, button.icon-btn:hover {{ background: var(--surface2); }}
+  .accent-circle {{
+    background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  }}
+
+  /* Main Container */
+  .main-wrap {{
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 14px 16px 24px;
+    flex: 1;
+  }}
+  .panels-stack {{
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }}
+  .panels-stack > [role="tabpanel"] {{
+    grid-area: 1 / 1;
+  }}
+  .panel-inner {{
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }}
+  .lead-copy {{
+    color: var(--muted);
+    font-size: 12.5px;
+    margin: 0;
+  }}
+  .section-bar {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }}
+
+  /* Magpie-style white grouped inset card & rows */
+  .group-card {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  }}
+  .inset-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
+  }}
+  .inset-row:last-child {{ border-bottom: none; }}
+  .row-left {{ display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }}
+  .avatar {{
+    width: 30px; height: 30px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 12px; flex-shrink: 0;
+    background: var(--surface2); color: var(--text);
+  }}
+  .avatar.openai {{ background: rgba(16, 163, 127, 0.14); color: #10a37f; }}
+  .avatar.antigravity {{ background: rgba(0, 122, 255, 0.14); color: var(--accent); }}
+  .avatar.google {{ background: rgba(217, 119, 6, 0.14); color: var(--amber); }}
+  .row-title {{ font-weight: 600; font-size: 13px; color: var(--text); }}
+  .row-sub {{
+    font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }}
+  .status-dot {{
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px;
+    background: var(--green);
+  }}
+  .status-dot.warn {{ background: var(--amber); }}
+  .status-dot.err {{ background: var(--red); }}
+  .row-right {{ display: flex; align-items: center; gap: 10px; flex-shrink: 0; }}
+  .chip-pill {{
+    background: var(--surface2);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+  }}
+  .chip-pill.ok {{ background: color-mix(in srgb, var(--green) 15%, var(--surface)); color: var(--green); }}
+  .chip-pill.warn {{ background: color-mix(in srgb, var(--amber) 16%, var(--surface)); color: var(--amber); }}
+  .chip-pill.err {{ background: color-mix(in srgb, var(--red) 15%, var(--surface)); color: var(--red); }}
+
+  /* Native HTML switch attribute + accessible focus ring */
+  input[type="checkbox"][switch] {{
+    accent-color: var(--text);
+    margin: 0;
+    cursor: pointer;
+    width: 34px;
+    height: 20px;
+  }}
+  input[type="checkbox"][switch]:focus-visible {{
+    outline: 3px solid var(--accent);
+    outline-offset: 3px;
+  }}
+
+  .group-footer {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 14px;
+    background: color-mix(in srgb, var(--surface2) 45%, var(--surface));
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }}
+  .ghost-btn {{
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 3px 6px;
+    font-size: 12px;
+  }}
+  .ghost-btn:hover {{ color: var(--text); }}
+
+  /* Native progress bars (separate -webkit- and -moz- rules per modern-web-guidance) */
+  .quota-block {{ padding: 12px 14px; border-bottom: 1px solid var(--border); }}
+  .quota-block:last-child {{ border-bottom: none; }}
+  .quota-meta {{ display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px; }}
+  progress {{
+    --bar-fill: var(--green);
+    --progress-bar-radius: 999px;
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    width: 100%;
+    height: 7px;
+    border-radius: var(--progress-bar-radius);
+    background: var(--track);
+    display: block;
+    margin: 5px 0 8px;
+  }}
+  progress.p-warn {{ --bar-fill: var(--amber); }}
+  progress.p-err {{ --bar-fill: var(--red); }}
+  progress::-webkit-progress-bar {{ background: transparent; }}
+  progress::-webkit-progress-value {{
+    background: var(--bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.25s;
+  }}
+  progress::-moz-progress-bar {{
+    background: var(--bar-fill);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.25s;
+  }}
+
+  /* Steering controls */
+  .steer-wrap {{ padding: 12px 14px; display: flex; flex-wrap: wrap; gap: 7px; }}
+  .steer-wrap input {{ flex: 1; min-width: 180px; border-radius: 8px; padding: 6px 10px; }}
+  .btn-apple {{ background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }}
+  .btn-warn {{ background: color-mix(in srgb, var(--amber) 18%, var(--surface)); border-color: color-mix(in srgb, var(--amber) 40%, transparent); color: var(--text); }}
+  .btn-good {{ background: color-mix(in srgb, var(--green) 18%, var(--surface)); border-color: color-mix(in srgb, var(--green) 40%, transparent); color: var(--text); }}
+
+  /* File chips & A2UI surface styles */
+  .files-list {{ display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 14px; }}
+  .file-chip {{
+    text-decoration: none; color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    padding: 4px 9px; border-radius: 8px; font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .a2ui-col {{ display: flex; flex-direction: column; gap: 10px; }}
+  .a2ui-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; }}
+  .a2ui-card-hd {{ padding: 10px 14px 4px; font-size: 11.5px; font-weight: 600; color: var(--muted); }}
+  .a2ui-card-bd {{ padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; }}
   .mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }}
   .muted {{ color: var(--muted); }}
-  .ctrl-bar {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-  .ctrl-bar input {{ flex: 1; min-width: 170px; }}
-  .files-list {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }}
-  .file-chip {{
-    text-decoration: none; color: #7dd3fc; background: #0c192c; border: 1px solid #1e3a5f;
-    padding: 3px 7px; border-radius: 6px; font-size: 11px; font-family: ui-monospace, monospace;
+
+  .bottom-strip {{
+    border-top: 1px solid var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    padding: 9px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--muted);
   }}
   .toast {{
-    position: fixed; right: 14px; bottom: 14px; background: #1e293b; color: #f8fafc;
-    border: 1px solid var(--accent); padding: 8px 12px; border-radius: 8px;
-    display: none; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    position: fixed; right: 16px; bottom: 48px; z-index: 30;
+    background: var(--text); color: var(--surface);
+    padding: 7px 13px; border-radius: 9px;
+    display: none; font-size: 12px; font-weight: 500;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   }}
 </style>
 </head>
 <body>
-  <div class="hdr">
-    <div class="brand"><span class="badge">AK</span><span data-i18n="brand">Mission Control</span></div>
-    <div class="hdr-actions">
-      <select id="repoSelect" onchange="switchRepo(this.value)" title="Switch registered repository"></select>
-      <a class="btn-link" href="http://127.0.0.1:{preview_port}/" target="_blank"><span data-i18n="previewBtn">Preview</span> ({preview_port}) ↗</a>
-      <button id="langBtn" onclick="toggleLang()" title="Switch language / 切换语言">中文 / EN</button>
+  <header class="topbar">
+    <div class="top-left">
+      <span class="brand-dot">AK</span>
+      <span class="brand-label" data-i18n="brand">Mission Control</span>
+      <select id="repoSelect" class="repo-pill" onchange="switchRepo(this.value)" aria-label="Active repository"></select>
     </div>
-  </div>
 
-  <div class="card" id="taskCard">
-    <div class="card-title">
-      <span data-i18n="activeTask">Active Task</span>
-      <span id="stageBadge" class="pill">idle</span>
+    <div class="tablist" role="tablist" aria-label="Mission Control sections">
+      <button type="button" role="tab" id="tab-agent" aria-selected="true" tabindex="0" data-panel="panel-agent" data-i18n="tabAgent">Agent</button>
+      <button type="button" role="tab" id="tab-sessions" aria-selected="false" tabindex="-1" data-panel="panel-sessions" data-i18n="tabSessions">Sessions</button>
+      <button type="button" role="tab" id="tab-quotas" aria-selected="false" tabindex="-1" data-panel="panel-quotas" data-i18n="tabQuotas">Quotas</button>
+      <button type="button" role="tab" id="tab-preview" aria-selected="false" tabindex="-1" data-panel="panel-preview" data-i18n="tabPreview">Preview</button>
+      <button type="button" role="tab" id="tab-evolve" aria-selected="false" tabindex="-1" data-panel="panel-evolve" data-i18n="tabEvolve">Evolve</button>
     </div>
-    <div id="taskGoal" style="font-weight:600;margin-bottom:6px">No active live task yet in this repository.</div>
-    <div id="taskMeta" class="mono muted"></div>
-  </div>
 
-  <div class="card">
-    <div class="card-title"><span data-i18n="steeringTitle">Human Steering Controls</span><span class="muted mono" id="taskIdTag">active</span></div>
-    <div class="ctrl-bar">
-      <input id="note" data-i18n-placeholder="notePlaceholder" placeholder="Inject steering note for active swarm...">
-      <button class="btn-primary" data-i18n="btnInject" onclick="sendCmd('inject_note')">Inject Note</button>
-      <button class="btn-warn" data-i18n="btnPause" onclick="sendCmd('pause')">Pause</button>
-      <button data-i18n="btnResume" onclick="sendCmd('resume')">Resume</button>
-      <button class="btn-good" data-i18n="btnAccept" onclick="sendCmd('accept_current')">Accept</button>
+    <div class="top-right">
+      <a class="icon-btn accent-circle" href="http://127.0.0.1:{preview_port}/" target="_blank" rel="noopener" title="Open isolated preview">↗ <span data-i18n="previewBtn">Preview</span></a>
+      <button type="button" class="icon-btn" onclick="refresh()" title="Refresh">↻</button>
+      <button type="button" class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Switch Light / Dark theme">☀</button>
+      <button type="button" class="icon-btn" id="langBtn" onclick="toggleLang()" title="Switch language / 切换语言">中文 / EN</button>
     </div>
-  </div>
+  </header>
 
-  <div class="card">
-    <div class="card-title"><span data-i18n="quotasTitle">Provider Quotas (5h / Weekly)</span><span class="muted" data-i18n="liveSync">Live Sync</span></div>
-    <div id="quotaGrid" class="quota-grid"></div>
-  </div>
+  <main class="main-wrap">
+    <div class="panels-stack">
+      <section role="tabpanel" id="panel-agent" aria-labelledby="tab-agent" tabindex="0">
+        <div class="panel-inner">
+          <p class="lead-copy" data-i18n="agentLead">Connected local &amp; cloud slots automatically route tasks according to real 5h/weekly headroom and cache affinity.</p>
+          <div class="section-bar">
+            <span id="agentSummaryLine">-</span>
+            <span class="chip-pill" id="overallHeadroomPill">100%</span>
+          </div>
+          <div class="group-card">
+            <div id="agentRows"></div>
+            <div class="group-footer">
+              <button type="button" class="ghost-btn" id="expandSlotsBtn" onclick="toggleExpandSlots()"></button>
+              <span class="mono" id="slotPoolTag"></span>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <div class="card" id="subtasksCard">
-    <div class="card-title"><span data-i18n="subtasksTitle">Subtask Swimlanes</span><span id="subtaskCount" class="muted">0/0</span></div>
-    <div id="subtasksList" class="muted">No subtasks recorded yet.</div>
-  </div>
+      <section role="tabpanel" id="panel-sessions" aria-labelledby="tab-sessions" hidden="until-found">
+        <div class="panel-inner">
+          <div class="group-card">
+            <div class="inset-row">
+              <div class="row-left">
+                <div>
+                  <div class="row-title" id="taskGoal">No active live task yet.</div>
+                  <div class="row-sub mono" id="taskMeta"></div>
+                </div>
+              </div>
+              <div class="row-right">
+                <span class="chip-pill" id="stageBadge">idle</span>
+              </div>
+            </div>
+            <div class="steer-wrap">
+              <input id="note" data-i18n-placeholder="notePlaceholder" placeholder="Inject steering note for active swarm...">
+              <button type="button" class="btn-apple" data-i18n="btnInject" onclick="sendCmd('inject_note')">Inject Note</button>
+              <button type="button" class="btn-warn" data-i18n="btnPause" onclick="sendCmd('pause')">Pause</button>
+              <button type="button" data-i18n="btnResume" onclick="sendCmd('resume')">Resume</button>
+              <button type="button" class="btn-good" data-i18n="btnAccept" onclick="sendCmd('accept_current')">Accept</button>
+            </div>
+          </div>
 
-  <div class="card" id="digestCard" style="display:none">
-    <div class="card-title"><span data-i18n="digestTitle">Round Digest &amp; Isolated Previews</span><span id="digestSha" class="mono muted"></span></div>
-    <div id="digestFiles" class="files-list"></div>
-  </div>
+          <div class="section-bar">
+            <span data-i18n="subtasksTitle">Subtask Swimlanes</span>
+            <span class="mono" id="subtaskCount">0/0</span>
+          </div>
+          <div class="group-card" id="subtasksList"></div>
 
-  <div class="card">
-    <div class="card-title"><span data-i18n="eventsTitle">Recent Live Events</span><span class="muted" data-i18n="poll2s">2s poll</span></div>
-    <div id="eventsList" class="muted">Waiting for events...</div>
-  </div>
+          <div class="section-bar">
+            <span data-i18n="eventsTitle">Recent Live Events</span>
+            <span data-i18n="poll2s">2s poll</span>
+          </div>
+          <div class="group-card" id="eventsList"></div>
+        </div>
+      </section>
 
-  <div id="toast" class="toast"></div>
+      <section role="tabpanel" id="panel-quotas" aria-labelledby="tab-quotas" hidden="until-found">
+        <div class="panel-inner">
+          <p class="lead-copy" data-i18n="quotasLead">Real provider quotas synced from official rollout / usage telemetry.</p>
+          <div class="group-card" id="quotaGrid"></div>
+        </div>
+      </section>
+
+      <section role="tabpanel" id="panel-preview" aria-labelledby="tab-preview" hidden="until-found">
+        <div class="panel-inner">
+          <div class="group-card">
+            <div class="inset-row">
+              <div class="row-title" data-i18n="digestTitle">Round Digest &amp; Isolated Previews</div>
+              <span class="mono muted" id="digestSha"></span>
+            </div>
+            <div id="digestFiles" class="files-list"></div>
+          </div>
+          <div class="section-bar">
+            <span data-i18n="a2uiTitle">A2UI v1.0 Declarative Surface</span>
+            <span class="mono">GET /api/a2ui/surface</span>
+          </div>
+          <div id="a2uiMount"></div>
+        </div>
+      </section>
+
+      <section role="tabpanel" id="panel-evolve" aria-labelledby="tab-evolve" hidden="until-found">
+        <div class="panel-inner">
+          <p class="lead-copy" data-i18n="evolveLead">Actionable evolution proposals generated from scrubbed local flight blackbox telemetry (human-gated).</p>
+          <div class="group-card" id="evolveList"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="bottom-strip">
+    <span class="mono" id="footerRepo">-</span>
+    <span data-i18n="footerHint">CLI: agent-kernel doctor --fix · evolve-propose</span>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
 const TOKEN = "{control_token}";
 const PREVIEW_ORIGIN = "http://127.0.0.1:{preview_port}";
 let currentTask = "active";
+let expandSlots = false;
+const COLLAPSED_SLOT_COUNT = 3;
 
 const I18N = {{
   en: {{
     brand: "Mission Control",
+    tabAgent: "Agent",
+    tabSessions: "Sessions",
+    tabQuotas: "Quotas",
+    tabPreview: "Preview",
+    tabEvolve: "Evolve",
     previewBtn: "Preview",
-    activeTask: "Active Task",
-    steeringTitle: "Human Steering Controls",
+    agentLead: "Connected local & cloud slots automatically route tasks according to real 5h/weekly headroom and cache affinity.",
+    quotasLead: "Real provider quotas synced from official rollout / usage telemetry.",
+    evolveLead: "Actionable evolution proposals generated from scrubbed local flight blackbox telemetry (human-gated).",
+    a2uiTitle: "A2UI v1.0 Declarative Surface",
     notePlaceholder: "Inject steering note for active swarm...",
     btnInject: "Inject Note",
     btnPause: "Pause",
     btnResume: "Resume",
     btnAccept: "Accept",
-    quotasTitle: "Provider Quotas (5h / Weekly)",
-    liveSync: "Live Sync",
     subtasksTitle: "Subtask Swimlanes",
     digestTitle: "Round Digest & Isolated Previews",
     eventsTitle: "Recent Live Events",
     poll2s: "2s poll",
-    noTaskPrefix: "No active task state in ",
+    noTaskPrefix: "No active task in ",
     noSubtasks: "No subtasks recorded yet.",
     noQuotas: "No quota snapshots in kernel.db yet. Run `agent-kernel doctor --fix`.",
+    noPreviewFiles: "No previewable HTML/SVG/PNG/MD files in current digest yet.",
     noEvents: "No live events yet.",
-    filesSuffix: "files",
+    noProposals: "No friction hotspots recorded in telemetry yet.",
+    showMorePrefix: "Show ",
+    showMoreSuffix: " more",
+    collapseRows: "Show less",
+    allReady: "Connected",
+    tightQuota: "Tight quota",
+    offlineSlot: "Cooldown / Offline",
     label5h: "5h",
     labelWeekly: "Weekly",
     labelHeadroom: "headroom",
+    filesSuffix: "files",
+    footerHint: "CLI: agent-kernel doctor --fix · evolve-propose",
     toastSwitched: "Switched active repository",
     toastSwitchFail: "Failed to switch repo",
     toastSent: "Sent: ",
@@ -918,16 +1457,21 @@ const I18N = {{
   }},
   zh: {{
     brand: "任务控制台",
-    previewBtn: "隔离预览",
-    activeTask: "当前任务",
-    steeringTitle: "人工协同控制",
+    tabAgent: "Agent",
+    tabSessions: "会话",
+    tabQuotas: "用量",
+    tabPreview: "产物",
+    tabEvolve: "进化",
+    previewBtn: "预览",
+    agentLead: "打开接入后，agent-kernel 根据各平台真实 5 小时/每周剩余额度与缓存亲和度自动路由子任务与异构审查。",
+    quotasLead: "从 Codex rollout / agy usage 同步的真实官方额度与恢复时间戳。",
+    evolveLead: "基于本地脱敏飞行黑匣子（telemetry）自动聚类并生成的人类把关演化提案，不擅自修改主干。",
+    a2uiTitle: "A2UI v1.0 声明式界面流",
     notePlaceholder: "输入人工纠偏指令注入当前任务...",
     btnInject: "注入指令",
     btnPause: "暂停",
     btnResume: "继续",
     btnAccept: "签收当前",
-    quotasTitle: "各平台额度水位（5小时 / 每周）",
-    liveSync: "实时同步",
     subtasksTitle: "子任务并发泳道",
     digestTitle: "本轮产物摘要与隔离预览",
     eventsTitle: "实时事件流",
@@ -935,11 +1479,20 @@ const I18N = {{
     noTaskPrefix: "当前仓库暂无运行中任务：",
     noSubtasks: "暂无子任务记录。",
     noQuotas: "kernel.db 暂无额度快照，请先运行 `agent-kernel doctor --fix`。",
+    noPreviewFiles: "本轮暂无可预览的 HTML/SVG/PNG/MD 文件。",
     noEvents: "暂无实时事件。",
-    filesSuffix: "个文件",
+    noProposals: "本地遥测黑匣子暂无异常摩擦热点。",
+    showMorePrefix: "显示其余 ",
+    showMoreSuffix: " 个",
+    collapseRows: "收起列表",
+    allReady: "已接入",
+    tightQuota: "额度紧张",
+    offlineSlot: "冷却中",
     label5h: "5小时",
     labelWeekly: "每周",
     labelHeadroom: "可用余量",
+    filesSuffix: "个文件",
+    footerHint: "命令：agent-kernel doctor --fix · evolve-propose",
     toastSwitched: "已切换当前仓库",
     toastSwitchFail: "切换仓库失败",
     toastSent: "已发送指令：",
@@ -959,6 +1512,42 @@ function tr(key) {{
   return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
 }}
 
+function systemPrefersDark() {{
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+}}
+
+function effectiveScheme() {{
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const c = meta ? meta.content : "light dark";
+  if (c === "dark" || c === "light") return c;
+  return systemPrefersDark() ? "dark" : "light";
+}}
+
+function updateThemeBtn() {{
+  const btn = document.getElementById("themeBtn");
+  if (!btn) return;
+  btn.textContent = effectiveScheme() === "dark" ? "☾" : "☀";
+}}
+
+function toggleTheme() {{
+  const target = effectiveScheme() === "dark" ? "light" : "dark";
+  const sysDark = systemPrefersDark();
+  const matchesSys = (target === "dark" && sysDark) || (target === "light" && !sysDark);
+  try {{
+    if (matchesSys) localStorage.removeItem("color-scheme");
+    else localStorage.setItem("color-scheme", target);
+  }} catch (_) {{}}
+  document.querySelector('meta[name="color-scheme"]').content = matchesSys ? "light dark" : target;
+  updateThemeBtn();
+}}
+
+window.addEventListener("storage", (e) => {{
+  if (e.key === "color-scheme") {{
+    document.querySelector('meta[name="color-scheme"]').content = e.newValue ?? "light dark";
+    updateThemeBtn();
+  }}
+}});
+
 function applyStaticI18n() {{
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.title = `agent-kernel ${{tr("brand")}}`;
@@ -969,6 +1558,7 @@ function applyStaticI18n() {{
     el.setAttribute("placeholder", tr(el.getAttribute("data-i18n-placeholder")));
   }});
   document.getElementById("langBtn").textContent = lang === "zh" ? "EN / 中文" : "中文 / EN";
+  updateThemeBtn();
 }}
 
 function toggleLang() {{
@@ -978,20 +1568,56 @@ function toggleLang() {{
   refresh();
 }}
 
-function barColor(pct) {{
-  if (pct >= 40) return "var(--green)";
-  if (pct >= 15) return "var(--amber)";
-  return "var(--red)";
+function toggleExpandSlots() {{
+  expandSlots = !expandSlots;
+  refresh();
 }}
 
-function pillClass(stage, verdict) {{
-  const s = (stage || "").toLowerCase();
-  const v = (verdict || "").toLowerCase();
-  if (v === "fail" || v === "blocked" || s.includes("fail") || s.includes("suspend")) return "pill err";
-  if (s.includes("wait") || s.includes("pause")) return "pill warn";
-  if (v === "pass" || s === "completed" || s === "finished") return "pill ok";
-  return "pill";
+/* Accessible Tabs Pattern with hidden="until-found" and beforematch sync */
+const tabButtons = Array.from(document.querySelectorAll('.tablist button[role="tab"]'));
+const tabPanels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+function selectTab(targetTab, focusTab = false) {{
+  for (const t of tabButtons) {{
+    const active = t === targetTab;
+    t.setAttribute("aria-selected", active ? "true" : "false");
+    t.tabIndex = active ? 0 : -1;
+    const panel = document.getElementById(t.getAttribute("data-panel"));
+    if (panel) {{
+      if (active) {{
+        panel.removeAttribute("hidden");
+        panel.tabIndex = 0;
+      }} else {{
+        panel.setAttribute("hidden", "until-found");
+        panel.removeAttribute("tabindex");
+      }}
+    }}
+  }}
+  if (focusTab) targetTab.focus();
 }}
+
+tabButtons.forEach((btn, idx) => {{
+  btn.addEventListener("click", () => selectTab(btn));
+  btn.addEventListener("keydown", (e) => {{
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % tabButtons.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + tabButtons.length) % tabButtons.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabButtons.length - 1;
+    if (next >= 0) {{
+      e.preventDefault();
+      selectTab(tabButtons[next], true);
+    }}
+  }});
+}});
+
+tabPanels.forEach(panel => {{
+  panel.addEventListener("beforematch", () => {{
+    const tabId = panel.getAttribute("aria-labelledby");
+    const tab = tabId ? document.getElementById(tabId) : null;
+    if (tab) selectTab(tab);
+  }});
+}});
 
 function showToast(msg) {{
   const t = document.getElementById("toast");
@@ -1005,10 +1631,153 @@ function esc(s) {{
   return String(s ?? "").replace(/[&<>"]/g, c => ({{"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}}[c]));
 }}
 
+function pillTone(pct) {{
+  if (pct >= 40) return "ok";
+  if (pct >= 15) return "warn";
+  return "err";
+}}
+
+function progressClass(pct) {{
+  if (pct >= 40) return "";
+  if (pct >= 15) return "p-warn";
+  return "p-err";
+}}
+
+function pillClass(stage, verdict) {{
+  const s = (stage || "").toLowerCase();
+  const v = (verdict || "").toLowerCase();
+  if (v === "fail" || v === "blocked" || s.includes("fail") || s.includes("suspend")) return "chip-pill err";
+  if (s.includes("wait") || s.includes("pause")) return "chip-pill warn";
+  if (v === "pass" || s === "completed" || s === "finished") return "chip-pill ok";
+  return "chip-pill";
+}}
+
+/* Google A2UI v1.0 Safe Declarative DOM Renderer (zero innerHTML for A2UI nodes) */
+function resolvePointer(model, ptr) {{
+  if (!ptr || typeof ptr !== "string") return "";
+  const parts = ptr.replace(/^\/+/, "").split("/").filter(Boolean);
+  let cur = model;
+  for (const p of parts) {{
+    if (cur == null || typeof cur !== "object") return "";
+    cur = cur[p];
+  }}
+  return cur;
+}}
+
+function resolveA2uiValue(model, val) {{
+  if (val != null && typeof val === "object" && typeof val["@path"] === "string") {{
+    return resolvePointer(model, val["@path"]);
+  }}
+  return val;
+}}
+
+function renderA2uiSurface(messages) {{
+  const mount = document.getElementById("a2uiMount");
+  if (!mount) return;
+  mount.replaceChildren();
+  if (!Array.isArray(messages)) return;
+
+  let componentsById = new Map();
+  let rootId = "root";
+  let dataModel = {{}};
+
+  for (const msg of messages) {{
+    if (msg.updateComponents && Array.isArray(msg.updateComponents.components)) {{
+      for (const comp of msg.updateComponents.components) {{
+        if (comp && comp.id) componentsById.set(comp.id, comp);
+      }}
+    }}
+    if (msg.updateDataModel && msg.updateDataModel.value && typeof msg.updateDataModel.value === "object") {{
+      dataModel = msg.updateDataModel.value;
+    }}
+  }}
+
+  function buildNode(id, depth) {{
+    if (depth > 16) return null;
+    const c = componentsById.get(id);
+    if (!c) return null;
+    let el = null;
+
+    if (c.component === "Column") {{
+      el = document.createElement("div");
+      el.className = "a2ui-col";
+      for (const childId of (c.children || [])) {{
+        const child = buildNode(childId, depth + 1);
+        if (child) el.appendChild(child);
+      }}
+    }} else if (c.component === "Card") {{
+      el = document.createElement("div");
+      el.className = "group-card";
+      if (c.title) {{
+        const hd = document.createElement("div");
+        hd.className = "a2ui-card-hd";
+        hd.textContent = String(c.title);
+        el.appendChild(hd);
+      }}
+      const bd = document.createElement("div");
+      bd.className = "a2ui-card-bd";
+      for (const childId of (c.children || (c.child ? [c.child] : []))) {{
+        const child = buildNode(childId, depth + 1);
+        if (child) bd.appendChild(child);
+      }}
+      el.appendChild(bd);
+    }} else if (c.component === "Row") {{
+      el = document.createElement("div");
+      el.className = "group-card a2ui-row";
+      for (const childId of (c.children || [])) {{
+        const child = buildNode(childId, depth + 1);
+        if (child) el.appendChild(child);
+      }}
+    }} else if (c.component === "Text") {{
+      el = document.createElement("div");
+      el.textContent = String(resolveA2uiValue(dataModel, c.text) ?? "");
+    }} else if (c.component === "Badge") {{
+      el = document.createElement("span");
+      el.className = "chip-pill mono";
+      el.textContent = String(resolveA2uiValue(dataModel, c.label) ?? "");
+    }} else if (c.component === "Progress") {{
+      el = document.createElement("progress");
+      const v = Number(resolveA2uiValue(dataModel, c.value) ?? 0);
+      el.max = Number(c.max ?? 100);
+      el.value = isNaN(v) ? 0 : v;
+      el.className = progressClass(el.value);
+    }} else if (c.component === "Button") {{
+      el = document.createElement("button");
+      el.type = "button";
+      el.className = "icon-btn";
+      el.textContent = String(resolveA2uiValue(dataModel, c.label) ?? "Action");
+      if (c.action && c.action.type === "control" && c.action.controlAction) {{
+        const act = String(c.action.controlAction);
+        el.addEventListener("click", () => sendCmd(act));
+      }}
+    }} else if (c.component === "Link") {{
+      el = document.createElement("a");
+      el.className = "icon-btn accent-circle";
+      el.target = "_blank";
+      el.rel = "noopener";
+      el.textContent = String(resolveA2uiValue(dataModel, c.label) ?? "Open");
+      const href = String(resolveA2uiValue(dataModel, c.href) ?? "#");
+      el.href = href.startsWith("http://127.0.0.1:") ? href : "#";
+    }}
+    return el;
+  }}
+
+  const tree = buildNode(rootId, 0);
+  if (tree) mount.appendChild(tree);
+}}
+
 async function refresh() {{
   try {{
-    const r = await fetch("/api/state");
-    const d = await r.json();
+    const [rState, rA2ui] = await Promise.all([
+      fetch("/api/state"),
+      fetch("/api/a2ui/surface").catch(() => null)
+    ]);
+    const d = await rState.json();
+    if (rA2ui && rA2ui.ok) {{
+      const msgs = await rA2ui.json();
+      renderA2uiSurface(msgs);
+    }}
+
     const sel = document.getElementById("repoSelect");
     const projects = d.projects && d.projects.length ? d.projects : [d.active_repo];
     if (projects.indexOf(d.active_repo) === -1) projects.unshift(d.active_repo);
@@ -1017,17 +1786,71 @@ async function refresh() {{
       const selected = p === d.active_repo ? "selected" : "";
       return `<option value="${{esc(p)}}" ${{selected}}>${{esc(label)}}</option>`;
     }}).join("");
+    document.getElementById("footerRepo").textContent = d.active_repo || "-";
 
+    /* 1. Agent tab (Magpie grouped inset list) */
+    const snaps = d.snapshots || [];
+    const minHeadroom = snaps.length ? Math.min(...snaps.map(s => s.headroom_pct)) : 100;
+    const hrPill = document.getElementById("overallHeadroomPill");
+    hrPill.textContent = `${{minHeadroom}}%`;
+    hrPill.className = `chip-pill ${{pillTone(minHeadroom)}}`;
+    document.getElementById("agentSummaryLine").textContent = snaps.length
+      ? `${{snaps.length}} slots · min ${{tr("labelHeadroom")}} ${{minHeadroom}}%`
+      : tr("noQuotas");
+    document.getElementById("slotPoolTag").textContent = `${{snaps.length}} slots`;
+
+    const visibleSnaps = expandSlots ? snaps : snaps.slice(0, COLLAPSED_SLOT_COUNT);
+    const hiddenCount = Math.max(0, snaps.length - COLLAPSED_SLOT_COUNT);
+    const expBtn = document.getElementById("expandSlotsBtn");
+    if (hiddenCount > 0) {{
+      expBtn.style.display = "inline-block";
+      expBtn.textContent = expandSlots
+        ? tr("collapseRows")
+        : `${{tr("showMorePrefix")}}${{hiddenCount}}${{tr("showMoreSuffix")}} ⌄`;
+    }} else {{
+      expBtn.style.display = "none";
+    }}
+
+    document.getElementById("agentRows").innerHTML = visibleSnaps.length
+      ? visibleSnaps.map(s => {{
+          const slot = s.slot || {{}};
+          const lq = s.live_quota || {{}};
+          const id = slot.slot_id || "-";
+          const vendor = slot.vendor || "custom";
+          const cls = vendor.includes("openai") ? "openai" : vendor.includes("antigravity") ? "antigravity" : "google";
+          const initial = (id[0] || "A").toUpperCase();
+          const hr = s.headroom_pct ?? 100;
+          const dotCls = hr >= 40 ? "" : hr >= 15 ? "warn" : "err";
+          const stateTxt = hr >= 40 ? tr("allReady") : hr >= 15 ? tr("tightQuota") : tr("offlineSlot");
+          const p5 = lq.primary_remaining_pct != null ? lq.primary_remaining_pct : hr;
+          const pw = lq.secondary_remaining_pct != null ? lq.secondary_remaining_pct : hr;
+          const checkedAttr = hr > 0 ? "checked" : "";
+          return `<div class="inset-row">
+            <div class="row-left">
+              <span class="avatar ${{cls}}">${{esc(initial)}}</span>
+              <div style="min-width:0">
+                <div class="row-title">${{esc(id)}}</div>
+                <div class="row-sub"><span class="status-dot ${{dotCls}}"></span>${{esc(stateTxt)}} · ${{esc(vendor)}} · ${{esc(lq.source || "local")}}</div>
+              </div>
+            </div>
+            <div class="row-right">
+              <span class="chip-pill mono">${{tr("label5h")}} ${{p5}}% · ${{tr("labelWeekly")}} ${{pw}}%</span>
+              <input type="checkbox" switch ${{checkedAttr}} aria-label="${{esc(id)}}" disabled>
+            </div>
+          </div>`;
+        }}).join("")
+      : `<div class="inset-row"><div class="muted">${{esc(tr("noQuotas"))}}</div></div>`;
+
+    /* 2. Sessions tab */
     const st = d.live_state;
     const badge = document.getElementById("stageBadge");
     if (st) {{
       currentTask = st.task_id || "active";
-      document.getElementById("taskIdTag").textContent = currentTask;
       document.getElementById("taskGoal").textContent = st.goal || "(no goal)";
-      const scoreTxt = st.score != null ? `score=${{st.score.toFixed(2)}}` : "score=-";
+      const scoreTxt = st.score != null ? `score=${{st.score.toFixed(2)}}` : "";
       const refTxt = st.delivery_ref ? `branch=${{st.delivery_ref}}` : "";
       const verdictTxt = st.verdict ? `verdict=${{st.verdict}}` : "";
-      document.getElementById("taskMeta").textContent = [st.mode, verdictTxt, scoreTxt, refTxt].filter(Boolean).join(" · ");
+      document.getElementById("taskMeta").textContent = [currentTask, st.mode, verdictTxt, scoreTxt, refTxt].filter(Boolean).join(" · ");
       badge.className = pillClass(st.stage, st.verdict);
       badge.textContent = st.stage || "running";
 
@@ -1035,36 +1858,40 @@ async function refresh() {{
       const done = subs.filter(x => x.status === "completed" || x.status === "done").length;
       document.getElementById("subtaskCount").textContent = `${{done}}/${{subs.length}}`;
       document.getElementById("subtasksList").innerHTML = subs.length
-        ? subs.map(x => `<div class="row">
-            <div><strong>${{esc(x.id)}}</strong> <span class="muted">(${{esc(x.kind)}})</span></div>
-            <div class="mono"><span class="${{pillClass(x.status,'')}}">${{esc(x.status)}}</span> · ${{esc(x.slot_id || "-")}} · ${{x.tokens || 0}}t</div>
+        ? subs.map(x => `<div class="inset-row">
+            <div class="row-left">
+              <div>
+                <div class="row-title">${{esc(x.id)}}</div>
+                <div class="row-sub mono">${{esc(x.kind)}} · ${{esc(x.slot_id || "-")}} · ${{x.tokens || 0}}t</div>
+              </div>
+            </div>
+            <div class="row-right"><span class="${{pillClass(x.status,'')}}">${{esc(x.status)}}</span></div>
           </div>`).join("")
-        : `<div class="muted">${{esc(tr("noSubtasks"))}}</div>`;
+        : `<div class="inset-row"><div class="muted">${{esc(tr("noSubtasks"))}}</div></div>`;
 
       const dig = st.digest;
-      const dCard = document.getElementById("digestCard");
       if (dig && ((dig.previewable_files && dig.previewable_files.length) || (dig.changed_files && dig.changed_files.length))) {{
-        dCard.style.display = "block";
         document.getElementById("digestSha").textContent = `${{(dig.base_sha||"").slice(0,7)}} → ${{(dig.head_sha||"").slice(0,7)}} (${{(dig.changed_files||[]).length}} ${{tr("filesSuffix")}})`;
         const files = (dig.previewable_files && dig.previewable_files.length) ? dig.previewable_files : dig.changed_files;
         document.getElementById("digestFiles").innerHTML = files.slice(0, 12).map(f =>
-          `<a class="file-chip" href="${{PREVIEW_ORIGIN}}/${{encodeURI(f)}}" target="_blank">${{esc(f)}}</a>`
+          `<a class="file-chip" href="${{PREVIEW_ORIGIN}}/${{encodeURI(f)}}" target="_blank" rel="noopener">${{esc(f)}}</a>`
         ).join("");
       }} else {{
-        dCard.style.display = "none";
+        document.getElementById("digestSha").textContent = "";
+        document.getElementById("digestFiles").innerHTML = `<div class="muted">${{esc(tr("noPreviewFiles"))}}</div>`;
       }}
     }} else {{
       currentTask = "active";
-      document.getElementById("taskIdTag").textContent = "active";
       document.getElementById("taskGoal").textContent = `${{tr("noTaskPrefix")}}${{d.active_repo}}`;
       document.getElementById("taskMeta").textContent = "";
-      badge.className = "pill";
+      badge.className = "chip-pill";
       badge.textContent = "idle";
-      document.getElementById("subtasksList").innerHTML = `<div class="muted">${{esc(tr("noSubtasks"))}}</div>`;
-      document.getElementById("digestCard").style.display = "none";
+      document.getElementById("subtasksList").innerHTML = `<div class="inset-row"><div class="muted">${{esc(tr("noSubtasks"))}}</div></div>`;
+      document.getElementById("digestSha").textContent = "";
+      document.getElementById("digestFiles").innerHTML = `<div class="muted">${{esc(tr("noPreviewFiles"))}}</div>`;
     }}
 
-    const snaps = d.snapshots || [];
+    /* 3. Quotas tab (native HTML <progress> elements) */
     document.getElementById("quotaGrid").innerHTML = snaps.length
       ? snaps.map(s => {{
           const lq = s.live_quota || {{}};
@@ -1072,26 +1899,40 @@ async function refresh() {{
           const p5 = lq.primary_remaining_pct != null ? lq.primary_remaining_pct : s.headroom_pct;
           const pw = lq.secondary_remaining_pct != null ? lq.secondary_remaining_pct : s.headroom_pct;
           const src = lq.source || "local_window";
-          return `<div class="slot-card">
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <strong>${{esc(slot.slot_id || "-")}}</strong>
-              <span class="mono muted">${{esc(slot.vendor || "-")}}</span>
-            </div>
-            <div class="mono muted" style="margin-top:4px">${{tr("label5h")}}: ${{p5}}% · ${{tr("labelWeekly")}}: ${{pw}}%</div>
-            <div class="bar-wrap"><div class="bar-fill" style="width:${{Math.min(100,p5)}}%;background:${{barColor(p5)}}"></div></div>
-            <div class="bar-wrap"><div class="bar-fill" style="width:${{Math.min(100,pw)}}%;background:${{barColor(pw)}}"></div></div>
-            <div class="mono muted" style="font-size:10.5px">${{esc(src)}} · ${{tr("labelHeadroom")}}=${{s.headroom_pct}}%</div>
+          return `<div class="quota-block">
+            <div class="quota-meta"><strong>${{esc(slot.slot_id || "-")}}</strong><span class="mono muted">${{esc(slot.vendor || "-")}} · ${{esc(src)}}</span></div>
+            <div class="quota-meta muted"><span>${{tr("label5h")}}</span><span class="mono">${{p5}}%</span></div>
+            <progress max="100" value="${{Math.min(100, p5)}}" class="${{progressClass(p5)}}" aria-label="${{esc(slot.slot_id)}} 5h"></progress>
+            <div class="quota-meta muted"><span>${{tr("labelWeekly")}}</span><span class="mono">${{pw}}%</span></div>
+            <progress max="100" value="${{Math.min(100, pw)}}" class="${{progressClass(pw)}}" aria-label="${{esc(slot.slot_id)}} weekly"></progress>
           </div>`;
         }}).join("")
-      : `<div class="muted">${{esc(tr("noQuotas"))}}</div>`;
+      : `<div class="inset-row"><div class="muted">${{esc(tr("noQuotas"))}}</div></div>`;
 
+    /* 4. Live Events */
     const evs = d.recent_events || [];
     document.getElementById("eventsList").innerHTML = evs.length
-      ? evs.slice(0, 12).map(e => `<div class="row">
+      ? evs.slice(0, 12).map(e => `<div class="inset-row">
           <div class="mono"><strong>${{esc(e.kind)}}</strong> · ${{esc(e.message)}}</div>
           <div class="mono muted">${{esc((e.ts || "").slice(11, 19))}}</div>
         </div>`).join("")
-      : `<div class="muted">${{esc(tr("noEvents"))}}</div>`;
+      : `<div class="inset-row"><div class="muted">${{esc(tr("noEvents"))}}</div></div>`;
+
+    /* 5. Evolve tab */
+    const props = d.evolution_proposals || [];
+    document.getElementById("evolveList").innerHTML = props.length
+      ? props.map(p => {{
+          const title = lang === "zh" ? p.title_zh : p.title_en;
+          return `<div class="quota-block">
+            <div class="quota-meta">
+              <strong>[${{esc(p.priority)}}] ${{esc(title)}}</strong>
+              <span class="chip-pill mono">${{esc(p.friction_code)}} · ×${{p.occurrences}}</span>
+            </div>
+            <div class="row-sub" style="white-space:normal;margin:4px 0">${{esc(p.recommended_fix)}}</div>
+            <div class="mono muted" style="font-size:11px">agent-kernel evolve-propose --repo "${{esc(d.active_repo)}}"</div>
+          </div>`;
+        }}).join("")
+      : `<div class="inset-row"><div class="muted">${{esc(tr("noProposals"))}}</div></div>`;
   }} catch (err) {{
     console.error(err);
   }}
@@ -1127,7 +1968,7 @@ async function sendCmd(action) {{
 }}
 applyStaticI18n();
 refresh();
-setInterval(refresh, 2000);
+setInterval(refresh, 2500);
 </script>
 </body>
 </html>"##
@@ -1265,6 +2106,35 @@ async fn handle_control_connection(
         return;
     }
 
+    if req.method == "GET" && req.path == "/api/a2ui/surface" {
+        let current_repo = active_repo.read().await.clone();
+        let target_repo = query_param(req.query.as_deref(), "repo")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| current_repo.clone());
+        let live_state = read_live_state(&target_repo).ok().flatten();
+        let snapshots = load_snapshots_for_repo(&target_repo, &current_repo, &store_lock).await;
+        let tel_dir = target_repo.join(".agent-kernel").join("telemetry");
+        let proposals = propose_evolutions(&tel_dir).unwrap_or_default();
+        let a2ui = build_a2ui_surface_messages(
+            &target_repo,
+            live_state.as_ref(),
+            &snapshots,
+            &proposals,
+            preview_port,
+        );
+        let body = serde_json::to_vec_pretty(&a2ui).unwrap_or_default();
+        write_http_response(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            &sec_headers,
+            &body,
+        )
+        .await;
+        return;
+    }
+
     if req.method == "GET" && req.path == "/api/state" {
         let current_repo = active_repo.read().await.clone();
         let target_repo = query_param(req.query.as_deref(), "repo")
@@ -1274,6 +2144,8 @@ async fn handle_control_connection(
         let live_state = read_live_state(&target_repo).ok().flatten();
         let recent_events = read_recent_live_events(&target_repo, 20);
         let snapshots = load_snapshots_for_repo(&target_repo, &current_repo, &store_lock).await;
+        let tel_dir = target_repo.join(".agent-kernel").join("telemetry");
+        let evolution_proposals = propose_evolutions(&tel_dir).unwrap_or_default();
         let mut projects = list_registered_projects();
         let active_str = target_repo.display().to_string();
         if !projects.contains(&active_str) {
@@ -1285,6 +2157,7 @@ async fn handle_control_connection(
             live_state,
             recent_events,
             snapshots,
+            evolution_proposals,
             preview_origin: format!("http://127.0.0.1:{preview_port}"),
             control_origin: format!("http://127.0.0.1:{control_port}"),
         };

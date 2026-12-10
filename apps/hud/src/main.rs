@@ -278,7 +278,7 @@ fn main() {
 
     let window = WindowBuilder::new()
         .with_title(win_title)
-        .with_inner_size(LogicalSize::new(460.0, 740.0))
+        .with_inner_size(LogicalSize::new(760.0, 620.0))
         .with_visible(false)
         .build(&event_loop)
         .expect("create HUD floating window");

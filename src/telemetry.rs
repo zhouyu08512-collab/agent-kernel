@@ -211,3 +211,185 @@ pub fn analyze_flight_dir(dir: &Path) -> Result<Vec<(String, usize, u128)>> {
     });
     Ok(ranked)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvolutionProposal {
+    pub id: String,
+    pub friction_code: String,
+    pub occurrences: usize,
+    pub total_wasted_ms: u128,
+    pub priority: String,
+    pub title_en: String,
+    pub title_zh: String,
+    pub root_cause_hypothesis: String,
+    pub recommended_fix: String,
+    pub suggested_regression_test: String,
+    pub suggested_swarm_goal: String,
+}
+
+fn build_proposal_for_friction(
+    code: &str,
+    occurrences: usize,
+    total_wasted_ms: u128,
+) -> EvolutionProposal {
+    let slug = code.to_ascii_lowercase().replace('_', "-");
+    let id = format!("evo-{slug}");
+    match code {
+        "SEMANTIC_REVIEW_REJECT" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P0".to_string(),
+            title_en: "Reduce semantic review rejections via shared pre-flight contract & anchors".to_string(),
+            title_zh: "通过前置共享契约与参考锚点降低异构语义审查打回率".to_string(),
+            root_cause_hypothesis: "Parallel slices drifted in naming, schema conventions, or product UX direction relative to reviewer expectations.".to_string(),
+            recommended_fix: "Lock shared schema/field names upfront before parallel slices start, pass --must-have and --ref-image anchors, and tighten policies/implementer.md pre-commit checklist.".to_string(),
+            suggested_regression_test: "Add cross-slice schema alignment & contract fixture assertion in tests/v05_upgrade_quota_and_security.rs.".to_string(),
+            suggested_swarm_goal: "Tighten cross-slice contract alignment and add deterministic pre-review contract checks to cut SEMANTIC_REVIEW_REJECT".to_string(),
+        },
+        "LOCAL_TEST_FAIL" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P0".to_string(),
+            title_en: "Stabilize local test verification before Combiner merge".to_string(),
+            title_zh: "在 Combiner 合入前加固本地单测与构建预检".to_string(),
+            root_cause_hypothesis: "Worker slices submitted candidates without running the exact project test command inside their isolated worktree.".to_string(),
+            recommended_fix: "Ensure implementer policy executes project test command in the worker worktree before committing candidate and verify auto-detected --test-cmd.".to_string(),
+            suggested_regression_test: "Add failing pre-commit test simulation ensuring Combiner rejects untested regressions early.".to_string(),
+            suggested_swarm_goal: "Run worker pre-submit local test smoke verification and improve detect_default_test_cmd coverage".to_string(),
+        },
+        "QUOTA_PRESSURE" | "QUOTA_SOFT_CAP_FALSE_BLOCK" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P1".to_string(),
+            title_en: "Calibrate multi-provider quota routing & live headroom sync".to_string(),
+            title_zh: "校准多平台真实 5h/每周额度同步与低水位路由门控".to_string(),
+            root_cause_hypothesis: "Local soft window caps drifted behind actual upstream provider resets or heavy rounds exhausted P0 reserve headroom.".to_string(),
+            recommended_fix: "Run `agent-kernel doctor --fix` / `quota --sync` before heavy swarms, widen soft_window_max_tokens to match real tier limits, and route read-only tasks away from tight subscription slots.".to_string(),
+            suggested_regression_test: "Verify effective_remaining_pct reset refresh and Priority Reserve routing in tests/quota_and_failover.rs.".to_string(),
+            suggested_swarm_goal: "Tune CapabilityRouter quota headroom calibration and prioritize healthy idle slots under QUOTA_PRESSURE".to_string(),
+        },
+        "ANTI_GAMING_BLOCK" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P0".to_string(),
+            title_en: "Tighten worker scope guards to eliminate out-of-bounds diff rejections".to_string(),
+            title_zh: "强化切片作用域隔离以消除防作弊门禁越界拦截".to_string(),
+            root_cause_hypothesis: "An implementer edited test assertions, skip tags, or files outside its declared --scope.".to_string(),
+            recommended_fix: "Pass explicit non-overlapping --scope paths per --slice and forbid editing existing regression suites in implementer instructions.".to_string(),
+            suggested_regression_test: "Verify anti_gaming_diff_gate_blocks_skip_tags_and_unauthorized_test_edits catches unauthorized edits.".to_string(),
+            suggested_swarm_goal: "Enforce per-slice scope boundary hints in worker prompts to prevent ANTI_GAMING_BLOCK failures".to_string(),
+        },
+        "WATCHDOG_STALL" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P1".to_string(),
+            title_en: "Improve adapter heartbeat emission and stall watchdog resilience".to_string(),
+            title_zh: "增强外部 CLI 适配器心跳保活与长静默防误杀容错".to_string(),
+            root_cause_hypothesis: "Long-thinking model calls or cargo/test compilations remained silent past heartbeat/watchdog timeout thresholds.".to_string(),
+            recommended_fix: "Emit periodic background heartbeats from wrapper adapters while child PID stays alive and raise watchdog_timeout_secs >= 180 in providers.toml.".to_string(),
+            suggested_regression_test: "Verify watchdog_does_not_false_kill_when_heartbeat_keeps_arriving passes with extended silent periods.".to_string(),
+            suggested_swarm_goal: "Add periodic alive-PID heartbeat emissions to shell adapters to eliminate WATCHDOG_STALL".to_string(),
+        },
+        "COMBINER_MERGE_CONFLICT" => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P1".to_string(),
+            title_en: "Eliminate cross-slice merge conflicts via disjoint slice ownership".to_string(),
+            title_zh: "通过互斥文件归属拆分消除多切片合入冲突".to_string(),
+            root_cause_hypothesis: "Two concurrent slices modified overlapping lines in the same file without sequential dependency ordering.".to_string(),
+            recommended_fix: "Decompose parallel --slice targets along disjoint files/modules or add `depends_on` edges in plan.json.".to_string(),
+            suggested_regression_test: "Add deterministic multi-slice merge conflict detection & WIP preservation test.".to_string(),
+            suggested_swarm_goal: "Add pre-dispatch overlap validation for slice scopes to prevent COMBINER_MERGE_CONFLICT".to_string(),
+        },
+        _ => EvolutionProposal {
+            id,
+            friction_code: code.to_string(),
+            occurrences,
+            total_wasted_ms,
+            priority: "P2".to_string(),
+            title_en: format!("Investigate recurring friction hotspot: {code}"),
+            title_zh: format!("排查高频运行摩擦热点：{code}"),
+            root_cause_hypothesis: format!("Telemetry recorded {occurrences} occurrence(s) of friction code `{code}` costing {total_wasted_ms}ms wall time."),
+            recommended_fix: format!("Inspect recent flight-<task_id>.json traces matching `{code}` and harden the corresponding adapter/policy or test oracle."),
+            suggested_regression_test: format!("Add deterministic regression test reproducing `{code}` in tests/."),
+            suggested_swarm_goal: format!("Investigate and fix recurring `{code}` telemetry friction with a deterministic regression test"),
+        },
+    }
+}
+
+/// Converts clustered flight telemetry into ranked, actionable evolution proposals.
+pub fn propose_evolutions(telemetry_dir: &Path) -> Result<Vec<EvolutionProposal>> {
+    let ranked = analyze_flight_dir(telemetry_dir)?;
+    Ok(ranked
+        .into_iter()
+        .map(|(code, cnt, ms)| build_proposal_for_friction(&code, cnt, ms))
+        .collect())
+}
+
+/// Exports ranked evolution proposals to `<repo>/.agent-kernel/reports/EVOLUTION_PLAN.md`
+/// and `<repo>/.agent-kernel/reports/evolution-proposals.json`.
+pub fn export_evolution_plan(
+    repo: &Path,
+    proposals: &[EvolutionProposal],
+) -> Result<(PathBuf, PathBuf)> {
+    let reports_dir = repo.join(".agent-kernel").join("reports");
+    std::fs::create_dir_all(&reports_dir)
+        .map_err(|e| KernelError::StoreError(format!("mkdir {}: {e}", reports_dir.display())))?;
+
+    let md_path = reports_dir.join("EVOLUTION_PLAN.md");
+    let json_path = reports_dir.join("evolution-proposals.json");
+
+    let mut md = String::from(
+        "# Evolution Plan / 证据驱动系统演化计划\n\n\
+         Generated from `.agent-kernel/telemetry/flight-*.json` (human-gated: review and execute `agent-kernel run-swarm` to ship an isolated `ak/<task_id>` branch).\n\n",
+    );
+    if proposals.is_empty() {
+        md.push_str(
+            "No friction hotspots recorded in telemetry yet. / 遥测黑匣子中暂未记录到摩擦热点。\n",
+        );
+    } else {
+        for (i, p) in proposals.iter().enumerate() {
+            md.push_str(&format!(
+                "## {}. [{}] {} — {} / {}\n\
+                 - **Occurrences / 触发次数**: {}\n\
+                 - **Total Wasted Wall Time / 累计损耗耗时**: {} ms\n\
+                 - **Root Cause Hypothesis / 根因推断**: {}\n\
+                 - **Recommended Fix / 修复建议**: {}\n\
+                 - **Regression Test / 回归测试**: {}\n\
+                 - **Suggested Swarm Command / 建议自举修复命令**:\n```bash\nagent-kernel run-swarm --repo . --goal \"{}\"\n```\n\n",
+                i + 1,
+                p.priority,
+                p.friction_code,
+                p.title_en,
+                p.title_zh,
+                p.occurrences,
+                p.total_wasted_ms,
+                p.root_cause_hypothesis,
+                p.recommended_fix,
+                p.suggested_regression_test,
+                p.suggested_swarm_goal,
+            ));
+        }
+    }
+
+    std::fs::write(&md_path, md)
+        .map_err(|e| KernelError::StoreError(format!("write {}: {e}", md_path.display())))?;
+    let json_str = serde_json::to_string_pretty(proposals)
+        .map_err(|e| KernelError::StoreError(format!("encode proposals: {e}")))?;
+    std::fs::write(&json_path, json_str)
+        .map_err(|e| KernelError::StoreError(format!("write {}: {e}", json_path.display())))?;
+
+    Ok((md_path, json_path))
+}

@@ -30,11 +30,11 @@
 - **验收标准**：对比本机 `agy usage`、Codex 最新 rollout `rate_limits` 与 `agent-kernel quota --sync` 输出完全一致；构造“旧估算已 100% 用尽但已跨 `resets_at` 或真实剩余 67%”测试场景，路由自动恢复为可用且不阻塞派单。
 
 ### REQ-008：后台静默「飞行黑匣子」与证据驱动无限进化引擎
-- **状态**：`Done (v0.5a 黑匣子/打包/聚类)` / `Planned v0.6 (自托管 PR 自动化)`
+- **状态**：`Done (v0.5c 黑匣子/聚类/演化方案生成 evolve-propose + UI 进化页)` / `Human-Gated (自托管自动合入故意保留人类签收门禁)`
 - **详细要求**：
   1. **每次运行必落盘 `< 20 KB` 脱敏飞行黑匣子**：无论成功、失败、配额阻塞或审查打回，后台静默写入 `.agent-kernel/telemetry/flight-<task_id>.json` 并追加摘要到 `~/.config/agent-kernel/flight-index.jsonl`。严禁包含任何业务源码、diff、用户原话、本机路径用户名或凭证。
   2. **结构化摩擦码（Friction Codes）**：自动归因 `QUOTA_REAL_429`、`QUOTA_SOFT_CAP_FALSE_BLOCK`、`CONFIG_DB_DRIFT`、`ADAPTER_EMPTY_RESPONSE`、`CROSS_SLICE_SCHEMA_DRIFT`、`SEMANTIC_REVIEW_REJECT`、`COMBINER_MERGE_CONFLICT`、`ANTI_GAMING_BLOCK`、`WATCHDOG_STALL` 等，同时记录分阶段耗时与缓存命中率。
-  3. **一键上传与社区进化流水线**：提供 `agent-kernel bundle-report`（聚合成单个 `< 20 KB` 审阅包供直接上传 Issue）与 `agent-kernel evolve analyze`（从本地或社区 `flight-report` Issue 聚类 Top 瓶颈 → 用 `agent-kernel` 自己写 Red 回归测试 + 修补 → 全量历史回归 + 基准测试防退化门禁通过后方可生成 PR）。
+  3. **证据驱动演化流水线**：提供 `agent-kernel bundle-report`（`< 20 KB` 审阅包）、`agent-kernel evolve-analyze`（摩擦热点聚类）与 `agent-kernel evolve-propose`（生成 `EVOLUTION_PLAN.md`、`evolution-proposals.json` 并在 Mission Control「进化」页呈现；加 `--apply-swarm` 可调起自身交付隔离分支 `ak/<task_id>`，最终合并仍由人类签收把关）。
 
 ### REQ-009：实时过程透明化与双向协同控制台
 - **状态**：`Done`（v0.5a 落地 `live_ui.rs` + `watch` + 双端口隔离 `ui` + `control`；v0.5b 升级为固定 `17420`/`17421` 端口可视化控制台、PWA、多项目切换与原生系统通知）
@@ -145,6 +145,12 @@
 - **详细要求**：
   1. **Mission Control Web UI**：基于 `localStorage` 与 `navigator.language` 自动识别默认语言，顶部提供一键无刷新 `中文 / EN` 切换按钮；覆盖全部标题、控制按钮、占位提示、额度标签与 Toast 反馈，并修复预览直链路径（`/{rel_path}`）。
   2. **隔离只读预览页 & 系统通知 & HUD 托盘**：预览根页采用中英双语标题与空状态说明；`is_zh_locale()` / `detect_zh_locale()` 遵循 `AGENT_KERNEL_LANG=zh|en`、Unix Locale 与 macOS `AppleLocale`，自动呈现中文或英文托盘菜单与桌面通知。
-  3. **开源仓库与 Skill 文档双语完备**：提供英文主 [README.md](../README.md) 与中文 [README.zh-CN.md](../README.zh-CN.md) 互链切换，以及中英双语通用 [SKILL.md](../skills/agent-kernel/SKILL.md)。
+  3. **开源仓库与 Skill 文档双语完备**：提供中英双语主 [README.md](../README.md) 与中文 [README.zh-CN.md](../README.zh-CN.md) 互链切换，以及中英双语通用 [SKILL.md](../skills/agent-kernel/SKILL.md)。
+
+### REQ-025：Apple HIG / Magpie 风格控制台与 Google A2UI v1.0 声明式渲染协议
+- **状态**：`Done`（v0.5c 已落地）
+- **详细要求**：
+  1. **Apple macOS Sequoia HIG 视觉规范**：自适应浅色/深色主题（`<meta name="color-scheme" content="light dark">` + `light-dark()` 双模令牌 + 无闪烁首屏脚本 + 两态主题切换）、顶部分段标签栏（遵循无障碍 `tablist` / `hidden="until-found"` 与防截断横向滚动）、圆角白色分组列表（Magpie 同款卡片质感）、原生 `switch` 开关与原生 `<progress>` 进度条。
+  2. **Google A2UI v1.0 声明式界面流（`GET /api/a2ui/surface`）**：内核以 `createSurface` + 扁平邻接表 `updateComponents` + JSON Pointer `updateDataModel` 下发白名单组件描述，前端通过零 `innerHTML` 的安全 DOM 构造器 `renderA2uiSurface` 实时渲染，隔离 Agent UI 生成风险。
 
 

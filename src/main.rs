@@ -39,8 +39,8 @@ use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
 use agent_kernel::swarm_runner::{load_swarm_plan, role_key_for_kind, RoutedSwarmWorker};
 use agent_kernel::telemetry::{
-    analyze_flight_dir, bundle_flight_reports, write_flight_report, FlightReport, SlotQuotaSummary,
-    SubtaskFlightStats,
+    analyze_flight_dir, bundle_flight_reports, export_evolution_plan, propose_evolutions,
+    write_flight_report, FlightReport, SlotQuotaSummary, SubtaskFlightStats,
 };
 use agent_kernel::verifier::{AntiGamingConfig, IndependentVerifier, OracleSpec};
 use agent_kernel::worker::{
@@ -225,6 +225,15 @@ enum Commands {
     EvolveAnalyze {
         #[arg(long)]
         dir: PathBuf,
+    },
+    /// Generate ranked, human-gated evolution proposals from flight blackbox telemetry
+    EvolvePropose {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long, default_value_t = false)]
+        apply_swarm: bool,
+        #[arg(long)]
+        kernel_repo: Option<PathBuf>,
     },
     /// Diagnose environment CLIs, config/DB drift, stale worktrees, and live upstream 5h/weekly quotas
     Doctor {
@@ -498,6 +507,68 @@ async fn main() -> anyhow::Result<()> {
                 println!("Top friction hotspots in {}:", dir.display());
                 for (code, cnt, ms) in ranked {
                     println!("  - {code}: count={cnt}, total_wall_ms={ms}");
+                }
+            }
+        }
+        Commands::EvolvePropose {
+            repo,
+            apply_swarm,
+            kernel_repo,
+        } => {
+            let tel_dir = repo.join(".agent-kernel").join("telemetry");
+            let proposals = propose_evolutions(&tel_dir)?;
+            let (md_path, json_path) = export_evolution_plan(&repo, &proposals)?;
+            if proposals.is_empty() {
+                println!(
+                    "No friction hotspots recorded in {}; exported empty template to {}",
+                    tel_dir.display(),
+                    md_path.display()
+                );
+            } else {
+                println!(
+                    "Generated {} evolution proposal(s) from {}:",
+                    proposals.len(),
+                    tel_dir.display()
+                );
+                for (idx, p) in proposals.iter().enumerate() {
+                    println!(
+                        "  {}. [{}] {} (count={}, wall_ms={}) — {} / {}",
+                        idx + 1,
+                        p.priority,
+                        p.friction_code,
+                        p.occurrences,
+                        p.total_wasted_ms,
+                        p.title_en,
+                        p.title_zh
+                    );
+                }
+                println!("Exported Plan  : {}", md_path.display());
+                println!("Exported JSON  : {}", json_path.display());
+                if apply_swarm {
+                    let top = &proposals[0];
+                    let target_repo = kernel_repo.as_ref().unwrap_or(&repo);
+                    println!(
+                        "Dispatching human-gated evolution swarm into {} -> goal: {}",
+                        target_repo.display(),
+                        top.suggested_swarm_goal
+                    );
+                    let exe =
+                        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("agent-kernel"));
+                    let status = std::process::Command::new(exe)
+                        .args([
+                            "run-swarm",
+                            "--repo",
+                            &target_repo.display().to_string(),
+                            "--goal",
+                            &top.suggested_swarm_goal,
+                        ])
+                        .status()?;
+                    if !status.success() {
+                        anyhow::bail!(
+                            "evolution swarm exited with status {}; inspect ak/*-wip or telemetry",
+                            status
+                        );
+                    }
                 }
             }
         }

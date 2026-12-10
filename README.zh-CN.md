@@ -1,6 +1,6 @@
 [English](./README.md) | **简体中文**
 
-# `agent-kernel` — 零上限关键路径多 Agent 微内核 (v0.5b)
+# `agent-kernel` — 零上限关键路径多 Agent 微内核 (v0.5c)
 
 > 完整技术架构分析、设计渊源、三端权限分工、双层 `.md` 规范与演进路线图请见：[ARCHITECTURE.md](./ARCHITECTURE.md)。
 >
@@ -15,7 +15,7 @@
 
 `agent-kernel` 是一个用 Rust 编写的极薄 Agent 运行时微内核：把**无上限并行探索与多平台算力**完全还给外部 Agent 与模型，把**租约 Fencing、需求/基线级联失效、组合树独立验收与防作弊门禁、Git CAS 合入、物理隔离幂等外部事务、多账号额度路由与防雪崩熔断、以及云端大脑/本地机械手桥接**锁死在强类型内核与事务存储里。
 
-## 核心能力总览（v0.1 → v0.5b）
+## 核心能力总览（v0.1 → v0.5c）
 
 1. **零上限并发 DAG 调度与真实多会话联动（`src/scheduler.rs`, `src/swarm_runner.rs`, `src/fact_bus.rs`）**
    - `agent-kernel run-swarm` 将 `SwarmScheduler::run_dag` 直接接到真实多平台 CLI 槽位上：依赖就绪子任务不设并发上限，同时拉起多个 Antigravity / Codex / Gemini 会话并行执行，并通过 `FactBus` 实时抢占剪枝。
@@ -33,10 +33,10 @@
 5. **双层 `.md` 规范与数据库真值（`src/scaffold.rs`, `policies/`）**
    - `agent-kernel init-project` 在目标项目生成 4 份极简静态文件（`AGENTS.md`、`docs/repository-map.md`、`contracts/`、`.agent-kernel/roles/`）；运行态全部进数据库，`HANDOFF.md` 与 `AUDIT_REPORT.md` 自动从数据库真值导出。
 
-6. **原生中英双语 Mission Control PWA、通用 Skill 与三平台托盘 HUD（`v0.5b`）**
-   - **固定双端口异源隔离**：`agent-kernel ui` 默认监听 `http://127.0.0.1:17420/`（任务控制台 / Mission Control + PWA `manifest.json` + 一键 `中文 / EN` 实时切换 + 多项目切换 + 5h/Weekly 彩色水位条）与 `http://127.0.0.1:17421/`（严格 CSP 只读产物预览），兼容窄屏侧栏（380px+）与桌面 PWA 安装。
-   - **通用 Agent Skill**：`agent-kernel setup` 自动将双语 [skills/agent-kernel/SKILL.md](./skills/agent-kernel/SKILL.md) 释放到配置目录与 `~/.agents/skills/agent-kernel/SKILL.md`，让 Codex / Antigravity / Claude Code 自动学会按需调用。
-   - **三平台可选系统托盘伴侣 `agent-kernel-hud`（`apps/hud/`）**：与主内核解耦的独立 crate，基于 `tao + wry + tray-icon` 构建；支持 macOS 菜单栏、Windows 系统托盘、Linux AppIndicator，自动跟随系统/环境变量（`AGENT_KERNEL_LANG=zh|en`）切换中英文菜单，无感拉起 `17420` 看板与 `460×740` 悬浮控制窗，并在任务完成或需人工拍板时发送中/英文原生系统通知。
+6. **Apple HIG / Magpie 风格 + Google A2UI v1.0 双语控制台、通用 Skill 与托盘 HUD（`v0.5c`）**
+   - **固定双端口异源隔离 + Google A2UI v1.0**：`agent-kernel ui` 默认监听 `http://127.0.0.1:17420/`（自适应深浅色 Apple macOS HIG / Magpie 风格分段控制面板、PWA `manifest.json`、一键 `中文 / EN` 实时切换、`Agent` / `会话` / `用量` / `产物` / `进化` 五大标签与原生 `GET /api/a2ui/surface` 声明式界面流）与 `http://127.0.0.1:17421/`（严格 CSP 只读产物预览）。
+   - **证据驱动演化提案（`evolve-propose`）**：基于本地 `<20KB` 脱敏飞行黑匣子聚类输出 `EVOLUTION_PLAN.md` 与 `evolution-proposals.json`，并在控制面板「进化」页实时展示（可选 `--apply-swarm` 派发隔离修复分支，保留人类最终签收门禁）。
+   - **通用 Agent Skill 与三平台托盘伴侣 `agent-kernel-hud`**：`agent-kernel setup` 自动释放双语 [SKILL.md](./skills/agent-kernel/SKILL.md)；`apps/hud/` 支持 macOS 菜单栏 / Windows 系统托盘 / Linux AppIndicator，`760×620` 悬浮控制窗与系统级中英文通知。
 
 ---
 
@@ -148,9 +148,10 @@ agent-kernel quota --db sqlite:///path/to/your-project/.agent-kernel/kernel.db -
 agent-kernel watch --repo /path/to/your-project
 agent-kernel ui --repo /path/to/your-project
 
-# 打包 <20KB 脱敏飞行诊断包 / 聚类历史摩擦热点
+# 打包 <20KB 脱敏飞行诊断包 / 聚类摩擦热点 / 自动生成演化提案
 agent-kernel bundle-report --repo /path/to/your-project
 agent-kernel evolve-analyze --dir /path/to/your-project/.agent-kernel/telemetry
+agent-kernel evolve-propose --repo /path/to/your-project
 
 # 使用参考锚点跑多会话并行 Swarm
 agent-kernel run-swarm --repo /path/to/your-project --goal "..." --must-have "主流程真实可运行" --ref-image ./ref.png

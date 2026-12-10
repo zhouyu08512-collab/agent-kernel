@@ -11,8 +11,8 @@ use agent_kernel::setup::{list_registered_projects_in, register_project_in, run_
 use agent_kernel::store::sqlite::{GateStatus, SqliteStore};
 use agent_kernel::store::KernelStore;
 use agent_kernel::telemetry::{
-    analyze_flight_dir, bundle_flight_reports, write_flight_report, FlightReport,
-    SubtaskFlightStats,
+    analyze_flight_dir, bundle_flight_reports, export_evolution_plan, propose_evolutions,
+    write_flight_report, FlightReport, SubtaskFlightStats,
 };
 use agent_kernel::worker::SubtaskKind;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -430,7 +430,7 @@ async fn dual_port_ui_and_preview_enforces_cross_origin_and_token_isolation() {
     assert!(sum_resp.contains("\"stage\":\"idle\""));
     assert!(sum_resp.contains("\"min_headroom_pct\""));
 
-    // 6. Bilingual Mission Control & Isolated Preview index pages.
+    // 6. Bilingual Mission Control (Apple HIG / Magpie chrome + A2UI v1.0) & Isolated Preview index pages.
     let (ui_status, ui_resp) = send_raw_http(
         handle.control_port,
         "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
@@ -440,6 +440,22 @@ async fn dual_port_ui_and_preview_enforces_cross_origin_and_token_isolation() {
     assert!(ui_resp.contains("toggleLang"));
     assert!(ui_resp.contains("Mission Control"));
     assert!(ui_resp.contains("任务控制台"));
+    assert!(ui_resp.contains("role=\"tablist\""));
+    assert!(ui_resp.contains("<meta name=\"color-scheme\" content=\"light dark\">"));
+    assert!(ui_resp.contains("renderA2uiSurface"));
+
+    let (a2ui_status, a2ui_resp) = send_raw_http(
+        handle.control_port,
+        "GET /api/a2ui/surface HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(a2ui_status, 200);
+    assert!(
+        a2ui_resp.contains("\"version\": \"v1.0\"") || a2ui_resp.contains("\"version\":\"v1.0\"")
+    );
+    assert!(a2ui_resp.contains("\"createSurface\""));
+    assert!(a2ui_resp.contains("\"updateComponents\""));
+    assert!(a2ui_resp.contains("\"updateDataModel\""));
 
     let (prev_root_status, prev_root_resp) = send_raw_http(
         handle.preview_port,
@@ -542,4 +558,14 @@ fn flight_report_scrubs_secrets_bundles_under_20kb_and_analyzes_friction() {
     let ranked = analyze_flight_dir(&tel_dir).unwrap();
     assert_eq!(ranked[0].0, "SEMANTIC_REVIEW_REJECT");
     assert_eq!(ranked[0].1, 2);
+
+    let proposals = propose_evolutions(&tel_dir).unwrap();
+    assert_eq!(proposals.len(), 3);
+    assert_eq!(proposals[0].friction_code, "SEMANTIC_REVIEW_REJECT");
+    let (md_path, json_path) = export_evolution_plan(&repo, &proposals).unwrap();
+    assert!(md_path.is_file());
+    assert!(json_path.is_file());
+    let md_txt = std::fs::read_to_string(&md_path).unwrap();
+    assert!(md_txt.contains("Evolution Plan"));
+    assert!(md_txt.contains("SEMANTIC_REVIEW_REJECT"));
 }
