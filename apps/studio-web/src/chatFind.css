@@ -1,0 +1,66 @@
+.chat-find {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px;
+  border: 1px solid var(--gb-border-strong);
+  border-radius: 999px;
+  background: var(--gb-surface);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--gb-ink) 14%, transparent);
+}
+
+.chat-find .chat-find-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  width: 220px;
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--gb-ink);
+  font-size: var(--fs-2);
+  outline: none;
+  box-shadow: none;
+}
+
+/* RATIONALE: the bar floats over the top of the list, so the list gains room while it is open and the first hit is never hidden under it. */
+.messages-wrap:has(> .chat-find) .messages-pane {
+  scroll-padding-top: 56px;
+}
+
+.messages-wrap:has(> .chat-find) .messages-inner {
+  padding-top: 56px;
+}
+
+.chat-find:focus-within {
+  border-color: var(--gb-ink-sec);
+}
+
+.chat-find-count {
+  min-width: 4.5em;
+  font-size: var(--fs-1);
+  color: var(--gb-ink-sec);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-find-btn {
+  padding-inline: 6px;
+}
+
+/* RATIONALE: highlights only accept colour and decoration; text is forced dark on both amber shades for at least 4.5:1, and the current hit adds an underline so it never relies on colour alone. */
+::highlight(chat-find) {
+  background-color: light-dark(#fde68a, #a16207);
+  color: light-dark(#111111, #ffffff);
+}
+
+::highlight(chat-find-current) {
+  background-color: light-dark(#f59e0b, #fbbf24);
+  color: #000000;
+  text-decoration: underline 2px;
+}

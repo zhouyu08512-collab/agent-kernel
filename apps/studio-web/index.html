@@ -1,17 +1,19 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Agent Kernel Studio</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <script>
       try {
-        document.querySelector('meta[name="color-scheme"]').content =
-          localStorage.getItem("color-scheme") ?? "light dark";
-      } catch (_) {}
+        var storedScheme = localStorage.getItem("color-scheme");
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (meta && (storedScheme === "light" || storedScheme === "dark")) {
+          meta.content = storedScheme;
+        }
+      } catch (_e) {}
     </script>
-    <!--__AK_BOOT__-->
+    <title>AK Studio Next · 搭档工作台</title>
   </head>
   <body>
     <div id="root"></div>

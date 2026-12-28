@@ -1,155 +1,79 @@
-# `agent-kernel` 故障与经验台账（Bug & Incident Ledger）
+# `studio-next` Defect & Counterexample Ledger (`BUGLOG.md`)
 
-> 本台账专门沉淀本系统在真实环境与社区反馈中遇到的实际 Bug、根因、实测证据与永久防复发措施。凡已标为 `Fixed` 的条目，必须配有自动化验证或契约约束防止回归。
+> Rule 1: Every defect discovered during development or testing MUST be logged here with its exact counterexample and permanent regression test before closing.
+> Rule 2 (**User-Test Rejection Escalation**): Whenever a feature marked `🧪 待独立测试验收` (or `✅`) fails during user or independent testing, it MUST immediately flip to **`🚫 不可用（用户实测驳回 · 待重梳）`** across [MASTER_REQUIREMENTS_AND_PROJECT_MANAGEMENT.md](./MASTER_REQUIREMENTS_AND_PROJECT_MANAGEMENT.md) and [DEV_EXECUTION_PLAN.md](./DEV_EXECUTION_PLAN.md), record `REJ-NNN` in [CHANGE_TRACE_LOG.md](./CHANGE_TRACE_LOG.md), log an `SN-BUG-NNN` row below, revise the affected `docs/specs/NN-*.md`, and schedule a `DEV-FIX-NNN` remediation task with a permanent regression test before re-entering `🧪 待独立测试验收`.
 
----
+## 1. Engineering & Contract Defects (`SN-BUG-001`+)
 
-## 一、待解决缺陷（Open — 纳入 v0.5 优先修复）
+| ID | Milestone | Module | Defect & Counterexample | Root Cause | Fix & Permanent Regression Test | Status |
+|---|---|---|---|---|---|---|
+| `SN-BUG-001` | M0-C | `crates/glacier/src/egress_client.rs` | `base64_three_alignment_cores` missed offset-1 Base64 secret `"X{secret}Y"` when `padded.len() % 3 != 0` | End-padding trim only stripped `=` chars (`-2`/`-1`) and kept the final partial Base64 char mixed with trailing suffix bits | Changed end trim to `1 => -3`, `2 => -2` (`0 => 0`); locked all 3 alignments + non-multiple-of-3 secret length in `contract_egress_client_negative_blocks_unlisted_host_secrets_and_chain_tamper` | Fixed (verified in `b8eb3b9`) |
+| `SN-BUG-002` | M1 | `crates/glacier/src/egress_client.rs` | `scrub_child_env` falsely stripped standard `"PATH"` environment variable | Substring marker `"PAT"` (Personal Access Token) matched `"PATH"` | Replaced substring `"PAT"` check with `_`-segmented exact token match (`upper.split('_').any(\|seg\| seg == "PAT")`); locked `PATH` preservation alongside `OPENAI_API_KEY`/`*_BASE_URL` stripping in `contract_egress_client_positive_records_clean_allowlisted_chain` and `contract_tier1_sandbox_positive_runs_offline_work_and_scrubs_secrets` | Fixed (verified in `12b593d`) |
+| `SN-BUG-003` | M2 | `crates/hyperdive/src/uds_daemon.rs` | UDS daemon silently failed to bind inside macOS `/var/folders/...` temporary directory | Concatenated Unix domain socket path exceeded macOS `sockaddr_un.sun_path` 104-byte limit | Added explicit fail-closed `len() > 100` check (`refused:socket_path_exceeds_unix_limit`) in `prepare_secure_socket`; locked both positive short path binding and negative >100-byte rejection in `contract_uds_daemon_*` | Fixed (verified in M2) |
+| `SN-BUG-004` | Sprint 2 | `crates/workbench/src/git_undo.rs` | Parallel `capture_quarantined_checkpoint` calls in the same process collided on `temp_dir/studio-next-git-q-<pid>-<nanos>/index.lock` | macOS `SystemTime::now().as_nanos()` has microsecond resolution, so two concurrent threads inside one process generated identical scratch paths | Added process-wide monotonic `AtomicU64` sequence (`QUARANTINE_SEQ`) to every quarantine scratch directory name; verified under parallel `cargo test -p studio-workbench` | Fixed (verified in Sprint 2) |
+| `SN-BUG-005` | Sprint 6 | `crates/gateway/src/account_vault.rs` | Isolated `Antigravity` slot (`HOME=<slot> AGY_PROFILE=<slot>`) triggered macOS modal popup `"找不到用于储存 “antigravity-unified” 的钥匙串"` (err `SecKeychainCopyDefault: A default keychain could not be found`); additionally `plan_official_login` emitted invalid `agy auth login` instead of `agy login` | Overriding `HOME` hid `~/Library/Keychains/login.keychain-db` and `~/Library/Preferences/com.apple.security.plist`, so macOS `Security.framework` had no default keychain for `agy`'s `antigravity-unified` keyring write; also `login.keychain-db` rejects custom passphrases on `SecKeychainUnlock` (exit 51), and `agy 1.6.4` uses `agy login` (`--no-browser`) rather than `agy auth login` | Provision per-slot isolated `Library/Keychains/slot.keychain-db` + `Library/Preferences/com.apple.security.plist` via `/usr/bin/security -i` stdin (random `0600` passphrase never entering `argv`/JSON/UI), auto-unlock before isolated login/`model/list`/turn dispatch, canonicalize `HOME`, and fix `agy login` / `agy login --no-browser`; locked in `contract_account_vault_positive_clean_start_zero_accounts_isolation_and_real_model_list` (including lock+unlock, isolated write check, and host default-keychain invariance) | Fixed (`studio-next`; legacy frozen repos untouched) |
+| `SN-BUG-006` | Sprint 7 | `crates/workbench/src/git_undo.rs` | 仓库跟踪了指向仓库外文件的软链接时，撤销会写穿链接。**库层**复现了外部文件被覆盖；**HTTP 层**被冻结边界预检以 `403` 拦下，实际后果是这类仓库无法撤销 | `fs::write` 跟随软链接 | 改为同目录临时文件加 `rename` 替换叶子节点，写前校验父目录仍在仓库内；`contract_git_undo_negative_never_writes_through_symlinks_or_misses_worktree_lock` | Fixed (`87dd6282fc77`) · 待独立复测 |
+| `SN-BUG-007` | Sprint 7 | `crates/workbench/src/git_undo.rs`、`crates/studio-server/src/studio_runtime.rs` | 含中文文件名的仓库撤销失败，但对话已经回滚 | `git ls-files` 默认转义非 ASCII 路径；恢复前没有预先读取全部内容 | 路径改用 NUL 分隔；对话回滚前先载入全部待恢复内容；`contract_git_undo_positive_unicode_paths_deleted_files_modes_and_linked_worktree` | Fixed (`87dd6282fc77`) · 待独立复测 |
+| `SN-BUG-008` | Sprint 7 | `crates/workbench/src/git_undo.rs` | 在 Git 链接工作树中，检查点得到空树，真实的 `index.lock` 也检测不到 | 代码假定 `.git` 是目录，链接工作树中它是文件 | 改用 `git rev-parse --git-path` 定位；`contract_git_undo_positive_unicode_paths_deleted_files_modes_and_linked_worktree`、`contract_git_undo_negative_never_writes_through_symlinks_or_misses_worktree_lock` | Fixed (`87dd6282fc77`) · 待独立复测 |
+| `SN-BUG-009` | Sprint 7 | `crates/workbench/src/git_undo.rs` | `LANG=zh_CN.UTF-8` 下合并冲突被报为命令执行失败，`verify.sh` 停在第 4/8 步 | 依赖匹配英文 `CONFLICT` 文本，未固定 locale | Git 子进程固定 `LC_ALL=C`；既有合并冲突反例测试已在中文环境通过 | Fixed (`87dd6282fc77`) · 待独立复测 |
+| `SN-BUG-010` | Sprint 7 | `crates/studio-server/src/studio_runtime.rs` | 切换到项目 B 后，Diff、检查点、撤销、写文件仍作用于启动时的项目 A，实测覆盖了 A 中的用户修改 | 使用固定的 `state.workspace_root`，未跟随当前项目 | Git、终端、写入、冻结、审查、记忆与模型运行目录统一按当前项目解析；目录不可用返回 `409 active_workspace_unavailable`，跨项目撤销返回 `409 checkpoint_scope_mismatch`，跨项目终端返回 `409 pty_session_workspace_mismatch`；`contract_studio_runtime_positive_devfix001_every_side_effect_follows_active_workspace`、`contract_studio_runtime_negative_devfix001_blocks_cross_workspace_undo_terminal_and_missing_dir` | Fixed (`87dd6282fc77`) · 待独立复测 |
+| `SN-BUG-011` | Sprint 7 | `crates/gateway/src/live_adapters.rs` | 共用一个模型进程的话题沿用同一个上游会话，上下文跨话题泄漏，独立盲审者之间也会互相看到内容 | 适配器只保存一个上游会话 ID | 每个话题（盲审者各自）绑定自己的上游会话，恢复失败时返回 `upstream_session_unavailable`；`contract_upstream_session_positive_each_studio_thread_keeps_its_own_context`、`contract_loop_control_positive_reminders_route_change_context_waiver_and_blind_session` | Fixed (`0afa468899b9`) · 待独立复测 |
+| `SN-BUG-012` | Sprint 7 | `crates/gateway/src/live_adapters.rs` | ACP 的思考文字混入正式回答 | `agent_thought_chunk` 与正文走同一分支 | 思考只进入时间线；`contract_upstream_stream_negative_acp_thoughts_never_leak_into_the_answer` | Fixed (`0afa468899b9`) · 待独立复测 |
+| `SN-BUG-013` | Sprint 7 | `crates/gateway/src/live_adapters.rs` | Codex 以 `failed` 结束的轮次被当作成功，或只显示 `protocol_error`；会自动重试的错误被当作终态 | 没有读取 `turn.status`、`turn.error` 与 `willRetry` | 按真实状态与原因判定；`contract_upstream_stream_negative_failed_codex_turn_keeps_its_reason_and_never_passes`；真实额度用尽的错误已验证能显示原因 | Fixed (`0afa468899b9`) · 待独立复测 |
+| `SN-BUG-014` | Sprint 7 | `crates/gateway/src/live_adapters.rs` | Codex 一轮中的多段回复被直接拼接，真实对话中得到「…会记住。teal」 | 忽略了 `itemId` 的变化 | 不同消息之间插入空行；`contract_upstream_stream_positive_separate_codex_messages_stay_separate` | Fixed (`0afa468899b9`) · 待独立复测 |
+| `SN-BUG-015` | Sprint 7 | `apps/studio-web/src/App.tsx`、`crates/gateway/src/live_adapters.rs` | Antigravity 通道实测不可用：预填型号 `gemini-3-pro` 被 `agy 1.6.4` 拒绝（`Unknown model ID`）；改选 `gemini-4-hydrogen-low` 后，回执报告 `gemini-4-neon-high`，两轮均被判为型号不一致而拒收 | 预填型号写死在前端；回执型号不一致的原因未查明 | 预填改为真实程序接受的 `gemini-4-hydrogen-low`，账号自己的模型列表优先（`modelDefaults.test.mjs`）；型号不一致与 `SN-BUG-036` 同因，已一并修复。真实账号未测 | Fixed (`a9f0d86`、`91a9555`) · 待独立复测 |
+| `SN-BUG-016` | Sprint 7 | `apps/studio-web/src/{App,DiffPanel,TerminalPanel}.tsx`、`store.ts` | 默认的 Ask 模式下，在界面点回滚或执行终端命令，点「允许本次」后什么也不会发生 | 前端拿到「需要审批」后没有在批准后重发原请求 | `gatedPost` 等到批准后带审批号重发，拒绝或过期时明确提示；`contract_workbench_runtime_positive_stage_revert_and_approved_replay`，前端部分由无头 Chrome 检查，无自动化回归 | Fixed (`18bad8a`) · 待独立复测 |
+| `SN-BUG-018` | Sprint 1 | `crates/gateway/src/live_adapters.rs` | 模型进程在握手阶段退出后，该通道之后每条消息都报 `Broken pipe`，直到重启应用；连续两次还会把话题误判为重复失败而暂停 | 握手失败时提前返回，死掉的进程仍留在槽位中 | 握手失败即清空槽位；空闲时退出的进程先换新再恢复原会话；`contract_upstream_session_negative_dead_child_is_replaced_and_keeps_the_thread`。修复前高负载下 98 次失败 17 次，修复后 112 次无失败 | Fixed (`1f6aa0f`) · 待独立复测 |
+| `SN-BUG-022` | Sprint 1 | `crates/gateway/src/live_adapters.rs` | Ask 和 Auto 模式下，Codex 也无法修改任何文件，界面却写着「可改文件」 | 会话写死 `read-only` 沙箱和 `never` 审批策略，并拒绝所有审批请求 | 每一轮按 Plan / Ask / Auto 指定沙箱与审批策略，Ask 的写入转为审批单；`contract_turn_access_*` 共 12 个用例，真实 Codex 三种模式均已实测 | Fixed (`5d4bd80`) · 待独立复测 |
+| `SN-BUG-017` | Sprint 1 | `crates/memory/src/memory_store.rs` | 可以删除、覆盖其他项目的记忆，或用替代关系抹掉其他项目条目的索引 | 只按条目 ID 操作，不核对所属项目 | 三处都核对所属项目；`contract_memory_runtime_negative_unsay_other_project_cannot_delete_item`、`repo_ownership_contract.rs` | Fixed (`8bf02f1`) · 待独立复测 |
+| `SN-BUG-019` | Sprint 1 | `crates/voice/src/live_voice_daemon.rs` | 打断播报时语音没有真正取消，要等合成结束才返回 | `active` 目标没有对应到正在合成的请求 | 立即返回并取消，模型保持加载；`voice_runtime_contract.rs` | Fixed (`0eece52`) · 待独立复测 |
+| `SN-BUG-020` | Sprint 1 | `crates/voice/src/live_voice_daemon.rs` | 沙箱不可用时，语音进程会不隔离地启动，且没有提示 | 沙箱失败时退回普通启动 | 改为拒绝启动；`live_voice_daemon_contract.rs` | Fixed (`0eece52`) · 待独立复测 |
+| `SN-BUG-021` | Sprint 1 | `crates/studio-server/src/voice_runtime.rs` | 长时间合成会占住服务端线程 | 在异步线程里执行阻塞操作 | 移到阻塞线程池；`voice_runtime_contract.rs` | Fixed (`0eece52`) · 待独立复测 |
+| `SN-BUG-023` | Sprint 7 | `crates/orchestrator/src/group_routing.rs` | 回复末尾露出 `<<handoff:无\|无需交接>>` 内部标记（真实 Codex 复现） | 只在角色有效时才去掉标记行；提示词没有说明不需要交接时不要输出 | 末尾的标记行一律去掉，只有有效的才生成交接卡；提示词写明不需要时不输出；`group_routing_contract.rs` 增加 7 组用例，真实 Codex 复测 3 条回复均不再出现 | Fixed (`bd06967`) · 待独立复测 |
+| `SN-BUG-024` | Sprint 7 | `crates/studio-server/src/studio_runtime.rs` | 编辑重发或重新生成时，如果账号额度用完、账号不存在、预算用尽、思考深度无效、内容含密钥或通道不支持图片，请求被拒，但原消息及其后的对话已被删除；插话被拒时，正在生成的回复已被中断；排队消息被拒后一直停在“已认领”，既不能重试也不能取消 | 先截断话题或中断回复，再做校验；排队项被认领后没有退回的路径 | 校验抽成 `check_turn`，编辑、重新生成、插话都先通过校验再动数据；被拒且没有写入消息的排队项退回队列；`attachments_runtime_contract.rs` 新增 3 项反例测试 | Fixed (`3cbe11c`) · 待独立复测 |
+| `SN-BUG-025` | Sprint 8 | `crates/hyperdive/src/desktop_brain.rs` | 桌面任务会点错位置：目标窗口不在屏幕左上角或屏幕有缩放时必然偏移 | 把截图里的像素直接当成桌面坐标，没有加窗口位置，也没有按缩放换算 | 按截图时的窗口位置和缩放换算，拿不到窗口位置就停下；`safety_watch_contract.rs`、`desktop_brain_and_daemon_contract.rs`，真机未测 | Fixed (`55de0f9`) · 待独立复测 |
+| `SN-BUG-026` | Sprint 7 | `crates/studio-server/src/studio_runtime.rs`、`crates/gateway/src/live_adapters.rs` | 停止 Claude、Gemini 或自定义 API 的回复后，进程仍在后台写完，继续消耗额度，输入框停在“停止生成”（实测 13.6 秒）；停止 Codex 或 Antigravity 会连同竞技场和盲审一起结束；群聊停止后下一个角色照样回复 | 停止只设置丢弃标记，没有逐条结束进程；对 Codex 和 Antigravity 则结束全部进程 | 每条回复一个停止开关，只结束自己的进程；`turn_stop_contract.rs` 5 项、`stop_reply_contract.rs` 7 项；浏览器实测 25 毫秒恢复可发送 | Fixed (`5dbb233`) · 待独立复测 |
+| `SN-BUG-027` | Sprint 8 | `crates/hyperdive/src/main.rs` | 桌面任务进行中，用户抢鼠标或按 Esc 都停不下来 | 监听代码写好了，但正式程序从未启动它 | 任务开始前启动监听，没有权限就不执行；人动鼠标、按 Esc 或监听中断都会停下并松开按键；`safety_watch_contract.rs`，真机未测 | Fixed (`55de0f9`) · 待独立复测 |
+| `SN-BUG-028` | Sprint 8 | `crates/hyperdive/src/main.rs`、`crates/studio-server/src/desktop_gate.rs` | Studio 退出后，正在操作桌面的子进程继续运行 | 子进程不检查父进程是否还在 | 父进程退出后子进程停下并松开按键；`safety_watch_contract.rs` 真的结束父进程来验证（`09edbb1`） | Fixed (`55de0f9`) · 待独立复测 |
+| `SN-BUG-029` | Sprint 9 | `crates/hyperdive/src/capture_broker.rs` | 桌面任务进行中，用户切到别的应用后，下一轮会把那个应用的画面发给模型 | 截图只检查前后是不是同一个窗口，没有检查是不是这次任务的窗口 | 每次截图前核对任务窗口，不符就停下且不截图；`evidence_contract.rs` 切换应用用例，真机未测 | Fixed (`8c6ab1b`) · 待独立复测 |
+| `SN-BUG-030` | Sprint 9 | `crates/hyperdive/src/desktop_brain.rs` | 每一步桌面操作都显示为“已核实”，点了没有反应也一样 | 操作后虽然重新截图，但没有比较画面 | 画面有变化才算核实，没有任何核实过的步骤时不接受“完成”；`evidence_contract.rs`，真机未测 | Fixed (`8c6ab1b`) · 待独立复测 |
+| `SN-BUG-031` | Sprint 9 | `crates/gateway/src/account_vault.rs` | 一键官方登录从来没有真正可用：接口回答“已发起”，但用户来不及登录 | `run_official_login` 启动登录程序后，约 500 毫秒就主动结束它；原有测试只检查生成的命令，没有检查进程 | 登录改为有状态的会话，登录程序一直运行到结束、取消或 10 分钟超时；`official_login_contract.rs`、`account_login_runtime_contract.rs`，真实账号未测 | Fixed (`1b3e85d`) · 待独立复测 |
+| `SN-BUG-032` | Sprint 9 | `crates/gateway/src/live_adapters.rs` | 打开一个自带 `.claude/settings.json` 的项目后，Claude 在只读、计划和盲审模式下仍能运行命令、改文件、执行钩子 | 启动参数没有隔离用户和项目设置，设置里放行的操作不会来询问 Studio。用真实程序复现 | 固定用受限模式启动，没有命令工具，每次写入都由 Studio 判断；`contract_claude_writes_*`、`edit.mjs` | Fixed (`adb410d`) · 待独立复测 |
+| `SN-BUG-033` | Sprint 6 | `crates/gateway/src/live_adapters.rs` | 给 Claude 选了别的模型或思考深度，实际仍用默认模型，回复随后被当作“模型被偷换”拒收 | 模型名写在消息里，真实程序不认；假程序认，所以测试没发现 | 改为启动参数，切换时用同一段对话重开；所有假程序改成从启动参数读 | Fixed (`adb410d`) · 待独立复测 |
+| `SN-BUG-034` | Sprint 6 | `crates/gateway/src/live_adapters.rs` | Claude 先说一句话再用工具时，工具之后的正式回答丢失 | 只在还没有任何文字时才收整段回复 | 按段落判断是否已经显示过；`contract_claude_writes_positive_asks_per_turn_and_keeps_the_choice_and_reply` | Fixed (`adb410d`) · 待独立复测 |
+| `SN-BUG-035` | Sprint 9 | `crates/gateway/src/live_adapters.rs` | 用 Antigravity 通道打开自带 `.agents/hooks.json` 或 `mcp_config.json` 的项目，发一条消息就会直接执行里面的命令，还能绕过只读；Gemini 在用户设置放行或信任过该目录时也一样 | 两家程序会读项目和用户的设置，不会来询问 Studio。`perplexity-03` 用真实程序和本机假模型复现 | 两个通道都由系统沙箱包住：默认禁止写文件和启动其他程序，沙箱起不来就报错。`acp_sandbox_contract.rs`；真实程序配本机假服务跑 20 个场景，15 个由产品规则拦下，另 5 个修前也没有改动。读文件和联网不受限制；真实账号未测 | Fixed (`91a9555`) · 待独立复测 |
+| `SN-BUG-036` | Sprint 6 | `crates/gateway/src/live_adapters.rs` | Antigravity 或 Gemini 选了非默认模型，回答被判“模型不符”而拒收，连续两次后话题暂停 | 把切换之前厂商报的默认模型当成本轮模型；旧的假程序在切换时会回模型名，真实程序只回空结果，所以测试没发现 | 只比对切换之后的上报，有一处不符就拒收，没有上报则标“模型未确认”；`live_adapters_contract.rs` | Fixed (`91a9555`) · 待独立复测 |
+| `SN-BUG-037` | Sprint 6 | `crates/gateway/src/live_adapters.rs` | 急停接口要等每个空闲模型程序约 400 毫秒才回应；程序本身当场就已结束 | 空闲程序结束后没有人回收，macOS 对这种进程组返回 `EPERM`，确认步骤每次都等满 | 急停只发结束信号不等待，由清理线程回收；`contract_chat_turns_positive_emergency_stop_answers_at_once_with_idle_programs`。真实厂商程序未计时 | Fixed (`f918c80`) · 待独立复测 |
+| `SN-BUG-038` | Sprint 9 | `crates/gateway/src/quota_and_attribution.rs` | 厂商只说额度用完、没给恢复时间时，账号会一直被拦到 Studio 重启 | 没有恢复时间就当作永远没恢复 | 这种记录只算 10 分钟，之后放行一条消息去问厂商；`contract_official_quota_positive_used_up_without_a_reset_time_is_asked_again_later`。真实账号未测 | Fixed (`2e4dfce`) · 待独立复测 |
+| `SN-BUG-039` | Sprint 8 | `apps/studio-desktop/src/bridge.rs` | 后台服务重启后，在桌面窗口里用右键“重新加载”会连不上，⌘R 正常 | 每次载入都注入第一次启动时的旧口令 | 新口令存进窗口的 `sessionStorage` 并优先使用；口令只交给 Studio 自己的顶层页面；`contract_bridge_*`、`DEV-805-smoke/bridge.mjs`。真实桌面窗口未测 | Fixed (`2e4dfce`) · 待独立复测 |
+| `SN-BUG-040` | Sprint 9 | `crates/studio-server/src/turn_access.rs` | 模型能改被 Git 忽略的文件，但检查点不记录这些文件，撤不回来，也没有提示 | 快照按 `.gitignore` 取文件 | 自动模式拒绝改这类文件，询问模式在审批卡写明撤不回；子模块和嵌套仓库同样处理。Gemini、Claude 和 Codex 的询问模式已生效；Codex 的自动模式另见 `SN-BUG-045` | Fixed (`e2ea0e3`、`fa23bf6`) · 待独立复测 |
+| `SN-BUG-041` | Sprint 7 | `crates/workbench/src/structured_review.rs` | Antigravity 能提供多家模型，盲审却把它一律当成 Google，可能让 Claude 审 Claude 写的代码 | 按通道认厂商。`perplexity-03` 核实 Antigravity 时发现 | 改按型号名判断，看不出就不审并说明；`contract_review_runtime_negative_a_multi_vendor_channel_is_judged_by_its_model`。真实账号列出的型号名未测 | Fixed (`e16239f`) · 待独立复测 |
+| `SN-BUG-042` | Sprint 5 | `crates/glacier/src/estop_controller.rs` | 发任何 8 个字符都能解除急停；弹窗开着时又触发急停，旧确认也能解除；两者同时发生时新急停可能丢失 | 只查口令长度，前端写死口令；急停标记和纪元号分两步写。`perplexity-02` 核对时发现 | 改用一次性、60 秒有效、只对这次急停有效的确认码；标记和纪元号合成一个原子变量；`contract_estop_controller_negative_*`、`SN-BUG-042-smoke/estop.mjs`。拿着会话口令的本机程序仍可自己取码 | Fixed (`56ec5d2`) · 待独立复测 |
+| `SN-BUG-043` | Sprint 5 | `crates/studio-server/src/studio_runtime.rs` | 从 WebSocket 控制通道急停时，HyperDive 和模型进程没有停 | 两条入口各写了一份，通道那份只锁住派发。界面走 HTTP，日常碰不到 | 合并为 `engage_estop`；`contract_studio_runtime_positive_an_emergency_stop_over_the_socket_stops_the_daemon_too` | Fixed (`56ec5d2`) · 待独立复测 |
+| `SN-BUG-044` | Sprint 9 | `apps/studio-desktop/src/instance_lock.rs` | 数据目录太深时桌面程序直接退出，只显示 `lock_failed`，看不出原因 | 唤醒 socket 的路径超过系统的 103 字节上限 | 过长时改放到用户私有的临时目录；仍放不下就用中英文写明长度和上限；`contract_instance_lock_*_long_data_dir_*`。窗口模式未测 | Fixed (`a3f47a6`) · 待独立复测 |
+| `SN-BUG-045` | Sprint 9 | `crates/studio-server/src/turn_access.rs` | Codex 自动模式仍可能改被 Git 忽略的文件或嵌套仓库，撤不回来，也没有提示 | 由 Codex 自己的沙箱直接写，不经过 Studio 检查 | 回合开始前把小文件（单个 64 KB、总量 1 MB、最多 50 个）留在内存，撤回时一起恢复，后来又被改过的不覆盖；其余的列出来写明撤不回。内容不写磁盘，重启 Studio 后撤不回。同时修了：项目里有未提交过的嵌套仓库时，整次撤回失败。`ignored_watch.rs` | Fixed (`46fadce`) · 待独立复测 |
+| `SN-BUG-046` | Sprint 7 | `crates/memory/src/memory_store.rs`、`crates/studio-server/src/mcp_runtime.rs` | 界面说“物理删除”，但正文仍留在数据库空闲页、写前日志和外部写入记录里 | SQLite 默认不清内容；外部写入另存一份原文 | 安全擦除并清空日志，同时清空外部写入记录的正文；旧残留在升级后首次启动时清掉；`memory_durability_contract.rs`、`contract_mcp_memory_bridge_negative_deleting_*` 查原始文件。清不掉硬盘旧块、快照、时间机器和已导出的包 | Fixed (`6e4ac2c`) · 待独立复测 |
+| `SN-BUG-047` | Sprint 7 | `crates/memory/src/memory_pages.rs` | 镜像同步恰好在换目录时被中断，用户手改的文件和已删正文留在隐藏目录，再也不处理 | 旧目录改名后没有恢复步骤 | 每次同步先处理遗留目录：手改的移到 `memory-pages.user-edits/`，其余删除；6 轮 SIGKILL 和小磁盘写满测试 | Fixed (`6e4ac2c`) · 待独立复测 |
+| `SN-BUG-048` | Sprint 5 | `crates/glacier/src/egress_client.rs` | 把密钥写成数学粗体或带圈字符，能通过外发检查 | 只手工折叠全角和几种横线，不是真正的 NFKC。`perplexity-02` 核对 A10.3 时发现 | 改用 `icu_normalizer` 的 NFKC 并清除隐藏字符，密钥同样折叠后再比；`crates/glacier/tests/secret_scan_contract.rs`。相似字母、倒序和拆开的密钥仍查不出 | Fixed (`2fa06ea`) · 待独立复测 |
+| `SN-BUG-049` | Sprint 5 | `crates/studio-server/src/event_stream.rs`（原 `studio_runtime.rs`） | 停止、急停、取消或审批事件先到窗口后，还在排队的普通事件永久丢失，重连也补不回来；窗口落后超过 256 条、重连缺 500 条以上也会丢 | 用“见过的最大序号”去重，而控制事件会插队。`perplexity-02` 补 F01-05 测试时发现 | 控制事件先送一份且不移动窗口位置，之后按序再送；普通事件编号、落盘、广播在同一把锁里；落后和重连从库里分页补齐；`event_stream_contract.rs`、`pushOrder.test.mjs` | Fixed (`9d0880f`) · 待独立复测 |
+| `SN-BUG-050` | Sprint 6 | `crates/workbench/src/git_undo.rs`、`crates/studio-server/src/studio_runtime.rs` | 项目里的钩子目录、子模块配置或伪造的仓库被模型改过后，Studio 在沙箱外运行 git 时会执行其中的脚本 | git 会按仓库内的配置运行程序，Studio 没有关掉这些入口。`perplexity-03` 在临时仓库复现，并用真实 Codex 沙箱规则（0.180.0-alpha.5.1，不是真实回合）确认 `sub/.git`、`.husky/_`、`.gitmodules` 和伪造的裸仓库都写得进去；子文件夹工作区新建 `.git` 被 Codex 拒绝，但其他通道未证实，也要防 | 只用一处启动 git：关掉钩子、fsmonitor、ext 协议和子模块递归，只放行列出的命令，并有时间上限；首次打开项目时记下仓库身份，变了就停下等用户确认。`safe_git_contract.rs`、`repo_identity_contract.rs`、`repository_runtime_contract.rs`。用户自己的过滤程序如果就是项目里的脚本，仍会运行，只列出来提示 | Fixed (`3588141`) · 待独立复测 |
+| `SN-BUG-051` | Sprint 9 | `crates/release/src/controlled_installer.rs` | 安装器只认旧的 `bin/` 布局，装不了现在的 `AK Studio Next.app`；包里有符号链接时直接报错 | 打包改成应用包后，安装器没有跟着改。`perplexity-02` 用真实打包产物复现 | 安装器按现在的应用包安装，支持包内符号链接；`crates/release` 21 项测试 | Fixed (`b35c851`) · 待独立复测 |
+| `SN-BUG-052` | Sprint 9 | `crates/release/src/controlled_installer.rs` | 安装或回滚中途被强制结束，目标应用只剩一部分，下次运行不会恢复 | 断电只在同一进程里模拟过；没有可恢复的日志，也没有原子交换。`perplexity-02` 用真实 SIGKILL 复现 | 写日志加原子交换，任何一步被强制结束后都能恢复或回滚，不丢应用和用户数据；在 10 个停止点反复强制结束验证。落盘调用没有专门的失败测试，非 APFS 磁盘只会拒绝、未实测 | Fixed (`b35c851`) · 待独立复测 |
+| `SN-BUG-053` | Sprint 7 | `crates/gateway/src/account_vault.rs`、`crates/studio-server/src/free_workers.rs` | 刷新模型列表时厂商程序不回应，账号、额度、聊天一直等待；再多十几个请求后，急停也得不到回应 | 查询时占着账号锁且没有时间上限；接口直接在服务线程上等锁。做 600 秒连续运行测试时发现 | 查询不占锁，最多 60 秒，同一账号同时只查一次；处理线程卡住时其余工作换线程，急停不受影响；`free_workers_contract.rs`、`contract_account_vault_negative_a_silent_program_*`。git 命令仍没有时间上限 | Fixed (`5d4c970`) · 待独立复测 |
+| `SN-BUG-054` | Sprint 5 | `crates/glacier/src/kernel_store.rs`、`apps/studio-web/src/{App,Composer}.tsx` | 回复进行中排队的消息丢掉选好的角色、账号和思考强度；插话丢掉角色；左侧高亮不跟随负责人 | 队列只存了文字和默认负责人 | 队列多存三项，旧数据库自动补列；排队条显示发送给谁；`a_queued_message_keeps_role_account_and_effort` | Fixed (`bb9fd08`) · 待独立复测 |
+| `SN-BUG-055` | Sprint 5 | `crates/studio-server/src/studio_runtime.rs`、`crates/gateway/src/turn_stop.rs` | 插话后旧回复不停，新消息要等它跑完，期间它还能改文件；第一条回复被停下或急停后，模型不记得前文 | 插话只丢弃旧回复，没有结束程序；被停下的回合没有保存厂商会话编号 | 插话先结束旧回合；停下时也保存会话编号，下一回合等编号存好才开始（`6b3883b`，完整验证时发现的空隙）；`contract_chat_turns_positive_steering_*`，真实 Claude 2.1.311 证实可恢复。被强制结束时会话仍会丢 | Fixed (`bb9fd08`、`6b3883b`) · 待独立复测 |
+| `SN-BUG-056` | Sprint 6 | `crates/gateway/src/live_adapters.rs` | Claude 端清掉会话后，这个话题再也发不出消息 | 真实程序先回错误结果再退出，Studio 没认出来，一直用旧编号重试 | 认出后清掉旧编号，提示用户重发一次；`contract_chat_turns_negative_a_conversation_claude_cleaned_up_*` | Fixed (`bb9fd08`) · 待独立复测 |
+| `SN-BUG-057` | Sprint 5 | `crates/studio-server/src/chat_queue.rs` | 排队的消息在回复结束后不会自动发出；回复中点“立即发送”会丢掉正在写的回复；群聊模式下排队和插话只有一个角色回答 | 没有自动排空的代码；派发时不检查是否正在回复；派发和插话不走群聊轮次 | 正常结束后按序自动发出，停止、出错、暂停、急停后留给用户；`contract_chat_queue_*` 4 项 | Fixed (`dc36c90`) · 待独立复测 |
+| `SN-BUG-058` | Sprint 6 | `crates/studio-server/src/side_note.rs` | 旁路追问（⌘⇧K）不管问什么都返回同一段固定文字，没有调用模型 | 接口是占位实现，一直没接上 | 用单独的程序、空文件夹和只读权限问所选模型，回答不写进话题；没有回答时显示失败。`contract_side_note_*`、`contract_ask_once_*` | Fixed (`8ff3568`) · 待独立复测 |
+| `SN-BUG-059` | Sprint 8 | `crates/studio-server/src/desktop_gate.rs`、`apps/studio-web/src/DesktopTaskCard.tsx` | 桌面任务只用本机默认登录的账号，Studio 里登录的其他账号用不上；默认账号额度用完就做不了 | 启动时没有传账号 | 任务卡可选账号，确认卡写明由谁操作；账号不在时停下，不改用默认登录。`contract_desktop_gate_positive_the_chosen_account_does_the_work` | Fixed (`4caa9eb`) · 待独立复测 |
+| `SN-BUG-060` | Sprint 8 | `crates/studio-server/src/bot_binding.rs`、`apps/studio-web/src/BotForm.tsx` | Bot 设置里绑定的模型和思考深度只保存，对话时从来没有用到 | 发送时只看输入框里的选择，没有读取 Bot 的绑定 | 每个 Bot 按自己绑定的账号、模型和思考深度回答，只在 `model_for_bot` 一处决定；账号不在时拒绝，不换号；删消息或停回答之前先检查全部 Bot。`contract_bot_binding_*` | Fixed (`9b67657`) · 待独立复测 |
+| `SN-BUG-061` | Sprint 8 | `crates/studio-server/src/bot_binding.rs`、`apps/studio-web/src/Composer.tsx` | 一对一话题里用过 `/swarm` 或 `/compare` 后，同一个 Bot 每条消息连答两次，用两份额度；`/compare` 还会让它看不到自己之前的回答，并且只能读文件 | 协作模式存在话题上，一对一话题也照着执行，界面不显示、也关不掉 | 一对一话题不看协作模式，只在 `round_mode` 一处判断；界面不再提供这两个命令。名单里重复的 Bot 只答一次，有不存在的 Bot 时先拒绝。`contract_bot_binding_*` | Fixed (`d21240e`) · 待独立复测 |
+| `SN-BUG-062` | Sprint 8 | `crates/gateway/tests/account_vault_contract.rs` | 完整验证偶尔失败：`contract_account_vault_negative_a_silent_program_…` 报文件不存在。只影响测试，不影响应用 | macOS 首次运行新程序要做安全检查，时间算进了 700 毫秒的等待，系统忙时程序还没启动就被停掉 | 先运行一次再计时，等待时间和断言不变。等待缩到 200 毫秒对照：改之前 5/5 失败，改之后 5/5 通过 | Fixed (`7a92850`) · 待独立复测 |
+| SN-BUG-063 | K385 | HyperDive | 改动坐标和批次长度仍在原画面重复输入，滚动后点击旧位置 | 仅按整批完全一致计数 | 按输入前画面识别重复，翻页重看，拒绝滚动越界。见 [K385 变更与验收范围](traces/V51-K-001.md#k385) | 定向自测通过，跨站实测待核 |
+| SN-BUG-064 | K385 | HyperDive 审计 | 等待后错误沿用不同画面，或无法识别仍在显示的已核结果 | 阶段标志没有绑定后续画面 | 绑定原始动作时效、新图和目标区域证据。见 [K385 变更与验收范围](traces/V51-K-001.md#k385) | 定向自测通过，业务验收待核 |
 
-### BUG-004：`codex-local` / `antigravity-local` 本地估算额度与官方真实剩余额度严重失真（缺重置时间与周限额）
-- **状态**：`Fixed`（v0.5a，详见 `src/quota_sync.rs`、`tests/v05_upgrade_quota_and_security.rs`）
-- **发现时间**：2026-12-09
-- **实测证据**：
-  1. 在真实大型项目第 5 轮 `run-swarm`（`task-6150ca6c`）收口时，`agent-kernel` 因本地 `kernel.db` 累计值触及 19% 预留线而阻断并被迫连续调高 `soft_window_max_tokens` 至 `16,000,000`；
-  2. 同一时刻，用户本机 **Codex Desktop 客户端** 真实显示：**5 小时用量上限剩余 `67%`、每周限额剩余 `7%`、额外额度 `0`**；
-  3. 检查本机 `~/.codex/sessions/2026/12/09/*.jsonl` 最新 `token_count.rate_limits` 事件，可直接读出精准结构化数据：
-     - `primary`: `used_percent: 33.0`, `window_minutes: 300`, `resets_at: 1796845193`（即 **5h 剩余 67%**，与 UI 100% 一致）
-     - `secondary`: `used_percent: 93.0`, `window_minutes: 10080`, `resets_at: 1796889380`（即 **每周剩余 7%**，与 UI 100% 一致）
-     - `credits`: `balance: "0"`, `unlimited: false`
-  4. 执行本机 `agy usage` 同样可直接读出 Antigravity 官方真实水位与重置时间（如 `Gemini Models: Five Hour 80%, Weekly 74%`; `Claude and GPT models: Weekly 0%, Five Hour disabled`）。
-- **根因分析**：
-  1. `QuotaLedger` 仅靠每次运行后本地单调累加原始 Token（且未对 `cached_tokens` 折算权重），既不知官方 5h/weekly 重置时刻 `resets_at`，也无法感知用户手动重置、官方重置或跨终端外部消费；
-  2. 原模型缺失**每周限额（Secondary/Weekly）**维度，导致可能出现 5h 看似充足但周限额即将耗尽（如仅剩 7%）的盲区；
-  3. 把本地盲估的 `soft_window_max_tokens` 当成 `HardFilter` 硬拦截条件，引发 `QUOTA_SOFT_CAP_FALSE_BLOCK`。
-- **永久解决方案（REQ-007）**：
-  - 增加 `CodexRolloutRateLimitProbe`（读取最新 rollout 的 `token_count.rate_limits`）与 `AgyUsageProbe`（调用并解析 `agy usage`）；
-  - 在 `provider_slots` 扩展真实水位字段（`primary_remaining_pct`, `primary_resets_at`, `secondary_remaining_pct`, `secondary_resets_at`, `credits_balance`, `real_synced_at`）；
-  - 每次 `run-live` / `run-swarm` 前后及 `agent-kernel quota --sync` 实时校准；已过 `resets_at` 自动清零旧窗口；订阅槽位以真实上游剩余水位 + 真实 429 为准，杜绝假卡死。
+## 2. User-Test Rejection Defects (`REJ-NNN` 联动专区)
 
----
-
-### BUG-005：更新 `providers.toml` 参数后，已存在项目的 `kernel.db` 不热同步导致继续沿用旧配额/并发限制
-- **状态**：`Fixed`（v0.5a，通过 `sync_slot_config` + `doctor --fix` 修复）
-- **发现时间**：2026-12-09
-- **根因分析**：`run_live_multi_platform` 与 `run_swarm_live` 启动时采用 `if store.get_slot(&slot.slot_id).await.is_err() { store.upsert_slot(slot).await?; }`，只要 DB 里已有槽位记录，用户后续调大配额或修改 `max_concurrency`、`adapter_args` 均不会生效。
-- **永久解决方案**：实现配额与配置参数的热同步更新（更新配额上限、并发数、适配器参数与能力标签），同时严格保留实测窗口用量与真实水位状态；并在飞行黑匣子中记录 `CONFIG_DB_DRIFT`。
-
----
-
-### BUG-006：`SemanticReview` 拒绝或门禁失败时直接退出码 1，未自动保存 `HANDOFF.md` / `AUDIT_REPORT.md` 与 `ak/<task_id>-wip` 分支
-- **状态**：`Fixed`（v0.5a，失败时强制落盘 `ak/<task_id>-wip`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-<task_id>.json`）
-- **发现时间**：2026-12-09（`task-c3de12f9` 实测发现）
-- **根因分析**：`run_swarm_live` 与 `run_live_multi_platform` 在 `anyhow::ensure!(gate.passed, ...)` 处直接提前返回错误，导致后续导出报告与打分支代码未执行，大量高质量中间产出停留在 `.agent-kernel/worktrees/*-combine/` 中。
-- **永久解决方案**：门禁失败前强制保存隔离分支 `ak/<task_id>-wip`、导出 `HANDOFF.md` + `AUDIT_REPORT.md` + `flight-<task_id>.json`，再按结果决定进入有界修复轮或返回非零状态。
-
----
-
-### BUG-007：多切片长任务执行期间过程不透明，宿主 UI 仅显示 `Working` 导致无法区分正常思考、排队背压还是技术故障
-- **状态**：`Fixed`（v0.5a，已上线 `live/<task_id>.events.jsonl`、`agent-kernel watch`、`agent-kernel ui` 与 `agent-kernel control`）
-- **发现时间**：2026-12-09（实战多轮运行反馈）
-- **永久解决方案**：引入结构化实时事件流 `live/<task_id>.events.jsonl`、终端看板 `agent-kernel watch`、内嵌本地 Web 控制台 `agent-kernel ui`，以及 `pause` / `inject-note` / `accept-current` 协同控制命令。
-
----
-
-### BUG-008：`t=0` 多切片并发未先冻结跨切片共享契约，易造成 Schema / 命名 / 哈希标准漂移
-- **状态**：`Open` → **计划于 v0.5b / v0.6 修复（REQ-011 / REQ-015）**
-- **发现时间**：2026-12-09（`task-c3de12f9` 实测：`ir-schema` 使用 `blake3` + `snake_case` + `{num, den}`，`agent-abi` 使用 `sha256` + `camelCase` + 字符串时间，导致首轮被异构 `SemanticReview` 打回，并多耗费数轮对齐修复）
-- **永久解决方案**：增加 `--contract-first` 模式与共享契约黑板，先跑轻量 `contract-seed` 冻结共享命名与边界契约，再释放并行切片；并将此类跨切片不兼容统一记入摩擦码 `CROSS_SLICE_SCHEMA_DRIFT`。
-
----
-
-### BUG-009：迭代过程只显示抽象评分（如 `0.48 → 0.72 → 0.80`），缺乏人类可读产物摘要与前端/设计稿即时预览
-- **状态**：`Fixed`（v0.5a / v0.5b 已落地 `RoundDigest` + `17421` 隔离预览端，REQ-013）
-- **发现时间**：2026-12-09（真实多轮实战反馈）
-- **实测证据**：连续运行 5 轮已产出 3,261 行 `design/prototype/index.html` 与多份架构/UX 设计稿，但用户全程只能看见分数推进，既不知道每轮具体改变了什么，也无法点击打开当前前端原型或设计图预览，存在极高的“方向跑偏盲跑”风险。
-- **永久解决方案（REQ-013）**：每轮自动生成人类可读的「本轮增量摘要（Round Digest）」，并在检测到合成树含 HTML/前端原型/图片/设计文档时由 `agent-kernel ui` 自动提供 `17421` 严格 CSP 隔离预览与直达链接，让用户在第 1 轮即可直接上手预览并决定是否纠偏或签收。
-
----
-
-### BUG-010：缺少 P0/P1/P2 严重度分级与边际收敛刹车，导致后期为少数微观建议反复自动重跑整轮 Swarm 烧穿周限额
-- **状态**：`Open` → **计划于 v0.5a 修复（高优先级，REQ-014）**
-- **发现时间**：2026-12-09（实战第 3→4→5→6 轮收口过程实测，Codex 周限额被压至仅剩 `7%`）
-- **根因分析**：现行 `SemanticReview` 只有布尔放行判断，缺少严重度分级与边际收益判断，模型会在核心架构与测试早已绿灯后，继续为少数边界建议或风格修辞自动发起整轮重跑。
-- **永久解决方案（REQ-014）**：实施 `P0 / P1 / P2` 分级（`P2` 默认不阻断放行）与收敛控制器，在 `P0 = 0` 且进入边际收益递减区时自动停手并请求人类拍板。
-
----
-
-### BUG-011：“内部自嗨高分陷阱（Spec-Gaming / Blind Text Critic）”——跑完 7 轮千万级 Token 拿到 `score=0.95`，但真实视觉与产品可用性与参考基准差距巨大
-- **状态**：`Open` → **计划于 v0.5a 彻底修复（最高优先级，REQ-020 / REQ-021 / REQ-022）**
-- **发现时间**：2026-12-09（`cutkernel` 7 轮实战交付 `ak/task-1b253260` 与对标 `Editroom` 视觉对比实测）
-- **实测证据**：
-  1. 对标极简专业视频剪辑软件（图 1 `Editroom`：真实视频素材缩略图网格、高屏占比清晰视频预览画面、精确色轮与多轨真实音频波形时间轴），`agent-kernel` 连续跑了 7 轮，最终仍以 `score=0.95 Pass` 放行；
-  2. 实际打开产出的 `design/prototype/index.html`（图 2），中心预览区只是一个极简陋的 CSS 渐变椭圆占位图 + 四周大片黑色留白，顶部堆满紫色发光按钮与 AI 术语徽章，且底层核心引擎尚未实现、无真实视频媒体播放。
-- **根因分析**：
-  1. **阶段切分失误**：把精力与 7 轮收口全压在“纯文档 + JSON Schema + 单文件假 HTML 原型”上，而不是优先交付第 1 条真实可运行的垂直切片；
-  2. **缺少参考锚点与反模式红线**：仅靠抽象文字描述“超越剪映的 UX”，导致 LLM 自由发挥滑向通用“暗紫发光 AI 仪表盘风”，缺乏视觉基准图（`--ref-image`）与反例约束；
-  3. **审查器盲评与 Goodhart 定律**：`SemanticReview` 只看纯文本 diff 和 JSON Schema，从未真实渲染浏览器截图对比；同时评分权重把内部 Schema 细节（有理数分母、字段 naming）排在产品真实可用性之前，导致模型“顺着测试和审查标准疯狂刷到 0.95 分”，而真实产品感极差；
-  4. **缺少第 1 轮强制方向确认门禁**：第 1 轮输出原型方向就已偏离用户想象，但未强制停下让人类看一眼截图/预览拍板，导致后续 6 轮在偏离的方向上越跑越精、越烧越多。
-- **永久解决方案（REQ-020 / REQ-021 / REQ-022）**：以四阶段**渐进锁定漏斗与分阶段预算闸门（`REQ-022`）**为主轴（Lock 0 `IntentLock` `<2%` → Lock 1 `VisualLock` `<8%` 真实 A/B 视觉截图反复微迭代校对 → Lock 2 `SkeletonLock` `<25%` 真运行垂直切片优先 → Lock 3 全量并发 + Visual Regression / Anti-Mock / 收敛刹车棘轮），配合 `--ref-image` / `--fixture` 参考锚点与多模态真机视觉审查权重锁（未达标总分封顶 `<= 0.50`），从机制上杜绝盲跑浪费千万级 Token。
-
----
-
-### BUG-012：长任务执行中途断网直接失败退出，且 15s 固定假心跳掩盖 TCP 半开卡死
-- **状态**：`Fixed`（**`v0.6a` 已修复**，[REQ-026](./REQUIREMENTS.md#req-026) · [ROADMAP `T-01~T-03`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付) · 自动化测试：`network_offline_preserves_slot_health_zero_handoffs_captures_wip_and_recovers`、`network_offline_timeout_suspends_and_resume_skips_completed_siblings`）
-- **发现时间**：2026-12-10（代码审计确认 `src/router.rs` + `adapters/codex_adapter.sh` + `adapters/agy_adapter.sh`）
-- **实测证据与根因分析**：
-  1. `codex_adapter.sh` 与 `agy_adapter.sh` 当前只识别 `429 / quota / rate_limit`；一旦遇到断网（DNS 失败、`ECONNRESET`、`stream disconnected`），CLI 非零退出后会被内核判定为 `AdapterOutcome::Failed`（`src/router.rs`），导致整轮 Swarm 直接报错中止、未及时落盘 `DirtyWip`，且缺乏 `agent-kernel resume` 跳过已完成兄弟切片的机制；
-  2. 两份脚本内的后台循环每 15s 无条件输出 `{"event":"heartbeat"}`，若断网使底层 CLI 卡死在 TCP 半开连接里，假心跳会持续给 Watchdog 续命，既不会切入离线等待也无法及时熔断保存现场。
-- **永久解决方案（REQ-026）**：引入独立的 `AdapterOutcome::NetworkOffline`（不标黑槽位、不计入 `max_handoffs`、立即结算退还预扣），将 5 个适配器的心跳改为绑定 `$TMP_OUT` + `$TMP_ERR` 真实字节增长（允许前 3 次静默启动/思考期），并在断网时捕获 `DirtyWip` 后进入 `WaitingNetwork` 指数探活自愈；超长断网后记录 `PauseReason::NetworkOffline`，并通过 `agent-kernel resume` + `filter_incomplete_subtasks` 跳过已完成切片无损续跑。
-
----
-
-### BUG-013：底层调用 Codex / Antigravity 的实际模型型号与思考档位完全黑盒（不可指定、不可观测、不可留痕）
-- **状态**：`Fixed`（**`v0.6a` 已修复**，[REQ-030](./REQUIREMENTS.md#req-030) · [ROADMAP `T-03b`](./ROADMAP_CHECKLIST.md#milestone-1--v06a-核心可靠性与透明化止损已交付) · 自动化测试：`model_and_effort_config_flows_through_adapter_and_telemetry`）
-- **发现时间**：2026-12-10（真实项目实测与源码审计确认）
-- **实测证据与根因分析**：
-  1. [codex_adapter.sh](../adapters/codex_adapter.sh) 当前固定传 `--ignore-user-config` 且未传入 `-m <model>` 与 `-c model_reasoning_effort=...`，会直接跳过用户在 `~/.codex/config.toml` 配置的默认模型；
-  2. [agy_adapter.sh](../adapters/agy_adapter.sh) 当前未传入 `--model <model>` 与 `--effort <level>`，也未调用 `agy models` 探测可用模型目录；
-  3. 两个适配器在解析 stdout JSON 时只上报 `thread_id`/`conversation_id` 与 `usage`，未上报实际落地的模型型号与思考档位；`ProviderSlot`、`LiveSubtaskState`、`SubtaskFlightStats`、`HANDOFF.md` 与 Mission Control 界面全链路只显示槽位名（`codex-local` / `antigravity-local`），无法判断调用的是顶配模型还是轻量模型，也无法按角色分级控成本。
-- **永久解决方案（REQ-030）**：支持在 `providers.toml` 槽位、角色策略与 `--model` / `--reasoning-effort` 显式指定模型与思考档位；适配器透传 `codex -m / -c model_reasoning_effort` 与 `agy --model / --effort` 并上报 `model_resolved` 事件（`ResolvedModelInfo`）；`detect` 增加 `agy models` 与 `~/.codex/config.toml` 默认配置探测；控制台、`watch`、`HANDOFF.md`、`AUDIT_REPORT.md` 与 `flight-*.json` 全链路展示真实执行模型与档位。
-
----
-
-### BUG-014：`intent` 审批闸门被硬编码放行，且 `consume_control_commands` / `list_task_gates` 在调度器运行时零调用（控制台审批与中途干预失灵）
-- **状态**：`Fixed`（**`v0.6.0-alpha` 已修复**，[REQ-031](./REQUIREMENTS.md#req-031) · [ROADMAP `T-00a`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑) · 自动化测试：`strict_intent_gate_physically_blocks_implement_until_approved`、`scheduler_consumes_live_control_commands_inject_note_and_cancel`）
-- **发现时间**：2026-12-10（源码静态审计 + `cutkernel` 实测复盘）
-- **实测证据与根因分析**：
-  1. `src/main.rs` 的 `run_live_multi_platform` 与 `run_swarm_live` 无条件写死 `store.set_task_gate(&task_id, "intent", GateStatus::Approved, 1, None)`，导致无需人类确认直接进入编码；
-  2. 全仓检索证实 `SqliteStore::list_task_gates` 与 `consume_control_commands` 除定义和单元测试外 **0 个运行时调用者**：用户在 `agent-kernel ui` 或 CLI 发出的 `pause` / `resume` / `inject_note` 只进了 SQLite 表，`SwarmScheduler::run_dag` 根本没有消费。
-- **永久解决方案（REQ-031）**：
-  - 在 `src/scheduler.rs` 引入 `RuntimeControlSource` trait 与 `enforce_intent_gate`：轮询实时控制指令（`pause`/`resume`/`cancel`/`inject_note`/`approve_gate`/`reject_gate`），并在 `intent` 未签批前物理阻止 `Implement | RacePrototype | SemanticReview` 派发（允许 `Investigate`/`AmbiguityHunter` 先产出简报）；
-  - 在 `src/main.rs` 默认启用硬闸门，停机产出 `.agent-kernel/review/<task_id>/GATE_BRIEF.md` 并发送 OS 通知，新增 `approve-gate`、`reject-gate`、`--resume-task`、`--wait-for-approval` 与显式 `--auto-approve-intent`；
-  - 在 `src/live_ui.rs` 新增顶部 `Approval Gate` 置顶审批横幅、`Cancel` 控制，以及 `17421` 对 `.agent-kernel/review/` 的安全只读预览支持。
-
----
-
-### BUG-015：`SemanticReview` 审查 Diff 未设大小上限单轮烧 3.19M Token，且 `cutkernel` 遗留 20+ 临时 `kernel/*` 残枝、`.md` 调研文档被锁在 Git 分支里无法直接翻阅
-- **状态**：`Fixed`（**`v0.6.0-alpha` 已修复**，[REQ-032](./REQUIREMENTS.md#req-032) · [ROADMAP `T-00b` / `T-00d`](./ROADMAP_CHECKLIST.md#a1-已完成核心里程碑) · 自动化测试：`review_diff_packer_enforces_byte_budget_and_branch_pruner_cleans_orphans`）
-- **发现时间**：2026-12-10（`cutkernel` 实战黑匣子与分支审计）
-- **实测证据与根因分析**：
-  1. `CloudContextPacker::pack_review_bundle`（`src/cloud_bridge.rs`）将完整 `git diff base_sha verified_sha` 无裁剪塞入评审包，导致单次 8,768 行 HTML 的 `SemanticReview` 消耗高达 `3,190,112` Token；
-  2. 异常退出或多次重试后，目标仓库残留大量 `refs/heads/kernel/task-*` 临时切片分支，`doctor --fix` 仅清 worktree 未清理临时分支；
-  3. Swarm 产出的 `docs/research/*.md` 与架构报告停留在 `ak/<task_id>` 分支内，人类无法直接在工作区目录翻阅。
-- **永久解决方案（REQ-032）**：
-  - `CloudContextPacker::pack_review_bundle` 增加 `MAX_REVIEW_DIFF_BYTES = 48 KiB` + `git diff --stat` + UTF-8 字符边界安全截断；
-  - 新增 `GitWorkspaceManager::prune_kernel_slice_branches`（清理 `kernel/*`，严禁触碰 `main` 与 `ak/*`），接入 `run-live` / `run-swarm` 收尾与 `doctor --fix`；
-  - 新增 `export_review_markdown_files` 将变更 `.md` 文档与索引自动导出至 `.agent-kernel/review/<task_id>/`，并对 `cutkernel` 完成历史残枝清理与文档导出。
-
----
-
-## 二、已修复历史问题（Fixed — 已锁进适配器或测试用例）
-
-### BUG-001：Codex CLI 联调会话未在 Codex Desktop 左侧栏显示
-- **状态**：`Fixed`（v0.3）
-- **根因**：[codex_adapter.sh](../adapters/codex_adapter.sh) 曾默认传入 `--ephemeral`，且 `smoke-live` 运行于自动销毁的临时目录。
-- **修复与验证**：默认移除 `--ephemeral`（仅 `CODEX_EPHEMERAL=1` 启用）并打印 `codex thread_id`；在持久化仓 `kernel-live-demo` 验证会话真实写入 `~/.codex/sessions/...jsonl`。
-
-### BUG-002：`agy` 非交互写入模式未实际修改文件
-- **状态**：`Fixed`（v0.3）
-- **根因**：`agy --mode accept-edits --print=...` 在无工具确认通道下自动拒绝写文件，需显式 `--dangerously-skip-permissions --add-dir <WORKDIR>`。
-- **修复与验证**：已在 [agy_adapter.sh](../adapters/agy_adapter.sh) 写入分支补齐该参数，并通过 `smoke-live --slot antigravity-local`。
-
-### BUG-003：`agy --mode plan --output-format json` 返回空 `response: ""` 导致语义审查解析失败
-- **状态**：`Fixed`（v0.3 / v0.4）
-- **根因**：`agy --mode plan` 在 `--output-format json` 下返回空 `response`；同时工作目录未标准化为绝对路径且部分审查输出带外层解释文字。
-- **修复与验证**：[agy_adapter.sh](../adapters/agy_adapter.sh) 只读子任务省略 `--mode plan` 与写权限标志、并将 `WORKDIR` 标准化为绝对路径；[verifier.rs](../src/verifier.rs) 的 `record_semantic_review` 增加首尾 `{...}` 容错提取；实测 `task-3b28ced2` 与 `task-1c65a6ff` 均一次通过审查。
+| ID | Rejection ID | Feature / Task | User-Observed Failure & Repro Counterexample | Spec Re-Analysis & Root Cause | Remediation Task (`DEV-FIX-NNN`) & Permanent Regression Test | Status |
+|---|---|---|---|---|---|---|
+| *（暂无待处置用户实测驳回项；一经用户测出问题即刻登记）* | — | — | — | — | — | — |

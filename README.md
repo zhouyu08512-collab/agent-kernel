@@ -1,118 +1,171 @@
-**English + 简体中文** | [完整中文文档 (README.zh-CN.md)](./README.zh-CN.md)
+<h1 align="center">
+  <img src="docs/assets/studio-icon.png" alt="AK Studio" width="64" valign="middle" /> AK Studio
+</h1>
 
-# `agent-kernel` — Zero-Ceiling Critical-Path Swarm Microkernel (v0.5c)
+<p align="center">
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel"><img src="https://img.shields.io/github/stars/zhouyu08512-collab/agent-kernel?style=flat&amp;label=%E2%98%85&amp;color=08C" alt="GitHub stars" /></a>
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/release-v0.9.0%20pre--release-f59e0b?style=flat" alt="Release: v0.9.0 Pre-release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0%20(MIT%20%2B%20NO%20CLAUDE)-08C?style=flat" alt="License: MITNC-1.0" /></a>
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-4493F8?style=flat-square" alt="Supported platform: macOS arm64" />
+</p>
 
-**零上限关键路径多 Agent 编排微内核（跨平台额度路由 · 隔离工作树验收 · Apple HIG / Magpie 风格 + Google A2UI v1.0 双语控制台）**
+<p align="center">
+  <sub><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a></sub>
+</p>
 
-> Architecture & Design / 技术架构与设计决策：[ARCHITECTURE.md](./ARCHITECTURE.md)
->
-> Requirements & Bug Postmortems / 需求台账与防复发记录：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) · [docs/BUGLOG.md](./docs/BUGLOG.md)
+<h2 align="center">Turn ideas into reality with minimal resources — while keeping control of your future</h2>
 
----
+<p align="center">
+  A local-first native AI engineering &amp; visual desktop studio — unify multi-vendor official CLIs, sandboxed coding, interruptible pure-vision desktop control, and live voice in one window with zero lock-in and verifiable results.
+</p>
 
-## Licensing / 开源与商业授权协议
+<p align="center">
+  <sub><em>“Enable everyone, with as few resources as possible, to turn their ideas into reality through humanity's shared wisdom and continually advancing AI — while always retaining the right to decide their own future.”</em></sub>
+</p>
 
-- **Free for Personal, Academic & Noncommercial Use / 个人·学术·非商业免费**：Licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (free to clone, modify, self-host, and use for personal learning, academic research, and noncommercial projects).
-- **Commercial License Required / 商业项目需提前获取授权**：Any for-profit engineering workflow, client delivery, or commercial SaaS/product requires prior written commercial authorization — see [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md).
+<h3 align="center">
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel/releases/tag/v0.9.0"><ins>Download v0.9.0 Pre-release</ins></a>
+  &nbsp;·&nbsp;
+  <a href="#build-from-source"><ins>Build from Source</ins></a>
+  &nbsp;·&nbsp;
+  <a href="#license"><ins>License (MITNC-1.0) →</ins></a>
+</h3>
 
----
-
-## What It Solves / 它解决什么问题
-
-- **English**: `agent-kernel` is a razor-thin Rust orchestration microkernel for multi-agent coding tools (**Codex**, **Antigravity**, **Claude Code**, **Gemini CLI**). It leaves unbounded parallel exploration to external agents while enforcing lease fencing, `spec_rev`/`base_sha` cascading invalidation, combined-tree verification (`anti-gaming-diff-gate` + real tests + heterogeneous `SemanticReview`), idempotent external effects, and real 5h/weekly quota routing across accounts.
-- **简体中文**：`agent-kernel` 是一个用 Rust 编写的轻量级多 Agent 编排微内核：把**无上限并行探索与多平台算力**完全还给外部模型（Codex / Antigravity / Claude Code / Gemini CLI），把**租约 Fencing、需求/基线级联失效、组合树独立验收与防作弊门禁、真实 5小时/每周官方额度路由与防雪崩熔断、以及可视化协同**锁死在强类型内核与数据库真值里。
-
----
-
-## Core Capabilities (v0.1 → v0.5c) / 核心能力总览
-
-1. **Zero-Ceiling Parallel DAG & Live Multi-Session Dispatch (`src/scheduler.rs`, `src/swarm_runner.rs`)**
-   - Unbounded concurrent subagent dispatch across healthy CLI/API slots with `FactBus` live preemption, isolated process groups (`setsid`/`killpg`), and credential scrubbing (`env_clear()`).
-   - 依赖就绪子任务零上限并发拉起，支持 `FactBus` 实时剪枝、独立进程组清理与环境密钥严格剥离。
-
-2. **Apple HIG / Magpie-Style Mission Control + Google A2UI v1.0 (`src/live_ui.rs`, `apps/hud/`)**
-   - `agent-kernel ui` serves **Mission Control (`http://127.0.0.1:17420/`)** and **Read-Only Isolated Preview (`http://127.0.0.1:17421/`)** with strict dual-origin token/CSP isolation and adaptive Light/Dark macOS Sequoia HIG chrome.
-   - Implements a native **Google A2UI v1.0** declarative surface endpoint (`GET /api/a2ui/surface`) rendered safely without raw HTML injection, plus PWA `manifest.json`, instant `中文 / EN` toggle, and cross-platform tray companion **`agent-kernel-hud`** (macOS Menu Bar / Windows Tray / Linux AppIndicator).
-   - 采用类似 Magpie 的 Apple HIG 分组卡片与分段导航栏设计，内置 Google A2UI v1.0 声明式 UI 协议渲染器、PWA 支持、一键中英切换与三平台托盘悬浮窗伴侣 `agent-kernel-hud`。
-
-3. **Real 5h/Weekly Quota Routing & Zero-Disruption Upgrades (`src/quota_sync.rs`, `src/store/sqlite.rs`)**
-   - Syncs live upstream usage from `agy usage` and Codex rollout `rate_limits`, prevents cascade drain via `max_handoffs` & SQLite WAL `BEGIN IMMEDIATE` reservations, and backs up `.bak-v04-*` automatically before schema migrations.
-   - 自动对齐 `agy usage` 与 Codex 官方 `rate_limits` 真实重置时间，老项目 SQLite 升级前自动备份、无感迁移。
-
-4. **Flight Blackbox & Evidence-Driven Evolution (`src/telemetry.rs`)**
-   - Every run writes `<20KB` scrubbed telemetry (`flight-<task_id>.json`). Run `agent-kernel evolve-analyze` or **`agent-kernel evolve-propose`** to export ranked root-cause hypotheses and remediation plans (`EVOLUTION_PLAN.md`), or inspect them directly in the UI `Evolve / 进化` tab.
-   - 每次运行自动记录 `<20KB` 脱敏飞行黑匣子；通过 `evolve-propose` 或控制台「进化」页自动聚合并输出人类把关的系统演进提案（仅产隔离分支，不绕过人工签收）。
+> **Interim Release Notice (`v0.9.0` Pre-release · K387 baseline):** Published as a usable interim milestone for early hands-on testing and feedback — **not** a final `v1.0` GA release. The earlier `v0.5a` snapshot is preserved at [`archive/v0.5a-legacy`](https://github.com/zhouyu08512-collab/agent-kernel/tree/archive/v0.5a-legacy).
 
 ---
 
-## Quick Start (macOS / Linux / Windows) / 快速安装与使用
+## Why AK Studio? — Three Freedoms
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 💸 Affordable
+Works on ordinary hardware and limited quotas. Reuse your existing CLI accounts or local models instead of expensive single-vendor bundles — **zero model weights or Python runtimes** are packed inside the app.
+
+</td>
+<td width="33%" valign="top">
+
+### 🧳 Portable
+Everything stays in local SQLite and your own workspace. Zero telemetry, zero cookie or keychain scraping. Switch models or leave anytime and take your decisions, evidence, and work with you.
+
+</td>
+<td width="33%" valign="top">
+
+### 🛑 Refusable
+Models never silently swap your vendor/account or auto-enable screen sharing. Pause, decline, or interrupt any desktop action instantly — with **zero fake completion** claims.
+
+</td>
+</tr>
+</table>
+
+---
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Multi-Vendor CLI &amp; Quota-Aware Routing
+Connect **Codex**, **Antigravity**, **Gemini CLI**, and local/OpenAI-compatible APIs through isolated account slots. Real 5h/weekly quota awareness, multi-bot collaboration, and side-by-side Arena comparison — with zero silent downgrade or cross-vendor substitution.
+
+</td>
+<td width="50%" valign="top">
+
+### Pure-Vision Desktop Control (`HyperDive.app`)
+<img src="apps/hyperdive-capsule/resources/HyperDive-B-press.png" alt="HyperDive icon" width="56" align="right" />
+
+Standalone macOS desktop controller built with Metal tile-diff capture and real HID input, fully decoupled from normal chat. Strict window-identity binding, pre-encode privacy masking, instant yield on human input, double-Esc / single-task stop, and verifiable before/after evidence for real actions.
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### Real Engineering Workbench
+Built-in `StudioTools` MCP file editing and Seatbelt-sandboxed command execution, interactive PTY terminal, local dev-server live preview, diff review, and isolated Git worktrees — all inside one native window.
+
+</td>
+<td width="50%" valign="top">
+
+### Local-First Voice, Reading &amp; Privacy
+Collapsible floating voice bar with optional external local ASR and Serena TTS. Clean chat layout with quote-reply citations, inline media previews, anchor-locked tool timelines that never jump your scroll position, and outbound secret redaction.
+
+</td>
+</tr>
+</table>
+
+---
+
+## Works With
+
+<p align="center">
+  <kbd>Codex CLI</kbd> &nbsp;
+  <kbd>Antigravity ACP</kbd> &nbsp;
+  <kbd>Gemini CLI</kbd> &nbsp;
+  <kbd>Ollama / Local API</kbd> &nbsp;
+  <kbd>OpenAI-Compatible API</kbd> &nbsp;
+  <kbd>HyperDive.app</kbd> &nbsp;
+  <kbd>Local ASR &amp; Serena TTS</kbd>
+</p>
+
+---
+
+## Local Voice Models &amp; Presets (Optional · Apple Silicon MLX)
+
+Zero model weights or Python runtimes are bundled inside the `.app`. To enable offline local voice, AK Studio connects to an external MLX runtime over offline Seatbelt-sandboxed NDJSON IPC:
+
+| Role | Default Model | Preset / Discovery Path |
+|---|---|---|
+| **ASR** | `mlx-community/Qwen3-ASR-1.7B-4bit` *(also supports `Qwen3-ASR-0.6B-8bit`, `Qwen3-ASR-1.7B-8bit`, `FireRedASR2-AED-mlx`)* | `~/.config/agent-kernel/adapters/qwen3_asr_daemon.py` |
+| **TTS** | `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit` (`qwen3_base_icl`, 24 kHz streaming PCM) | Default speaker **`serena_alto`** (`voice-runtime/serena_alto_anchor.wav`, `temp=0.65`, `top_p=0.85`, `top_k=30`, `rep_penalty=1.5`, `stream=0.65s`) |
+
+UI presets: speed `0.9x / 1.0x / 1.15x / 1.3x`, independent volume `0–100%`, mic selector, shortcuts `⌥M` / `⌥⇧M`.  
+Full setup, tested MLX versions, IPC protocol &amp; download commands: **[`docs/VOICE_SETUP.md`](./docs/VOICE_SETUP.md)** · **[`voice-runtime/`](./voice-runtime/)**
+
+---
+
+## Install (`v0.9.0` Pre-release — macOS arm64)
+
+- **Direct Downloads:** [`AK-Studio-Next-v0.9.0-macos-arm64.dmg`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/AK-Studio-Next-v0.9.0-macos-arm64.dmg) · [`AK-Studio-Next-v0.9.0-macos-arm64.zip`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/AK-Studio-Next-v0.9.0-macos-arm64.zip) · [`SHA256SUMS.txt`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/SHA256SUMS.txt)
 
 ```bash
-# 1. Clone & install headless-safe Rust microkernel / 拉取源码并安装微内核 CLI
+# 1. Verify checksum
+shasum -a 256 -c SHA256SUMS.txt
+
+# 2. Drag "AK Studio Next.app" into /Applications, then allow local self-signed build (not Apple notarized):
+xattr -dr com.apple.quarantine "/Applications/AK Studio Next.app"
+```
+
+### Build from Source
+
+Prerequisites: Rust toolchain, Node.js (20+), Xcode Command Line Tools (`clang`, `codesign`), and `hdiutil`.
+
+```bash
 git clone https://github.com/zhouyu08512-collab/agent-kernel.git
 cd agent-kernel
-cargo install --path .
-
-# 2. (Optional Desktop Tray HUD / 可选桌面托盘伴侣)
-# Linux deps: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev pkg-config
-cargo install --path apps/hud
-
-# 3. Extract adapters, policies, universal SKILL.md & auto-detect slots
-# 一次性初始化多平台适配器、双语 SKILL.md 与本机账号槽位
-agent-kernel setup
-```
-
-### Start Working on Any Repo / 对任意现有或新项目使用
-
-```bash
-cd /path/to/your-project
-
-# Ignore runtime artifacts / 在项目 .gitignore 忽略内核运行产物
-cat <<'EOF' >> .gitignore
-.agent-kernel/kernel.db*
-.agent-kernel/worktrees/
-.agent-kernel/logs/
-.agent-kernel/reports/
-EOF
-
-# Scaffold lean static docs & commit clean baseline / 初始化极简规范并提交基线
-agent-kernel init-project --repo .
-git add -A && git commit -m "chore: init agent-kernel"
+(cd apps/studio-web && npm ci)
+STUDIO_APP_PROFILE=release ./packaging/build-app.sh ./dist
 ```
 
 ---
 
-## Common Workflows & Commands / 常用工作流与命令
+## Current Status &amp; Verification Scope
 
-```bash
-# 1. Preflight check, auto-upgrade DB & sync real 5h/Weekly quotas
-#    预检 CLI、自动无感升级老库并同步官方 5h/每周真实余量
-agent-kernel doctor --repo /path/to/your-project --fix
+| Scope | Status |
+|---|---|
+| **Verified locally (macOS arm64)** | `cargo fmt`, `scripts/ci_gates.py` (11/11), retired-skill guard, `tsc --noEmit` + 170/170 web tests + Vite build, targeted Rust contract suites (25/25), `HyperDive.app` capsule unit checks, Mach-O isolation (`otool -L`), `studio-desktop --check-config`, `studio-hyperdive doctor`, `metal-probe`, local `codesign` &amp; `hdiutil verify`. |
+| **Not yet verified on real hardware** | Live microphone input &amp; audible Serena TTS playback, physical double-Esc timing under heavy load, real macOS Notes creation, cross-site browser automation, full end-to-end latency profiling, Linux/Windows builds, and Apple Developer ID notarization. |
 
-# 2. Launch native tray HUD (auto-starts 17420/17421 servers) or foreground UI
-#    启动三平台系统托盘悬浮窗，或直接在前台打开 Mission Control + 隔离预览
-agent-kernel-hud
-agent-kernel ui --repo /path/to/your-project
+---
 
-# 3. Run single-slice cross-vendor workflow / 单切片实现 + 异构审查
-agent-kernel run-live \
-  --repo /path/to/your-project \
-  --goal "Fix CSV export to include all filtered rows" \
-  --impl-slot codex-local \
-  --review-slot antigravity-local
+## License
 
-# 4. Run zero-ceiling parallel Swarm / 零上限多切片并发编排
-agent-kernel run-swarm \
-  --repo /path/to/your-project \
-  --goal "Refactor API and frontend integration" \
-  --slice "api:Implement backend endpoint cleanly" \
-  --slice "client:Connect frontend client to endpoint" \
-  --must-have "End-to-end flow works without mock stubs" \
-  --ref-image ./ref.png
+**Source-Available License (Not OSI Open Source)** — licensed under the **[MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.0`).
 
-# 5. Telemetry, evolution plan & tests / 遥测黑匣子、演化提案生成与测试验证
-agent-kernel bundle-report --repo /path/to/your-project
-agent-kernel evolve-propose --repo /path/to/your-project
-cargo run -- demo
-cargo test
-```
+- **Everyone else** gets free MIT rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Work (including commercially), keeping the copyright notice, permission notice, and Section 2 flow-down terms intact.
+- **Excluded Parties (NO CLAUDE / Anthropic):** Zero rights under copyright, patent, or otherwise are granted to **Anthropic, PBC**, its Affiliates, staff/contractors acting on its behalf, or crawlers, scrapers, ingestion/training harnesses, evaluation suites, models, or services operated for it. Any purported sublicense to an Excluded Party is void, and all text-and-data-mining (TDM) rights are expressly reserved (EU Directive 2019/790 Art. 4(3) and equivalent laws worldwide).
+
+See also: [`NOTICE`](./NOTICE) · [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) · [`docs/VOICE_SETUP.md`](./docs/VOICE_SETUP.md) · [`docs/STUDIO_MASTER_HUB.md`](./docs/STUDIO_MASTER_HUB.md) · [`archive/v0.5a-legacy`](https://github.com/zhouyu08512-collab/agent-kernel/tree/archive/v0.5a-legacy)

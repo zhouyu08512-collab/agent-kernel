@@ -1,0 +1,20 @@
+pub mod capture_broker;
+pub mod combo;
+pub mod coords;
+pub mod desktop_brain;
+pub mod desktop_entry;
+pub mod evidence;
+pub mod hid_scheduler;
+pub mod input_controller;
+pub mod macos_driver;
+pub mod metal_driver;
+pub mod process_identity;
+pub mod realtime_engine;
+pub mod safety_watch;
+pub mod servo;
+pub mod target_app;
+pub mod uds_daemon;
+pub mod vision_planner;
+pub mod window_avoidance;
+
+pub use studio_seams::{pending_action, task_guards};

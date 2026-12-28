@@ -1,0 +1,132 @@
+.dp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--gb-ink);
+  font-size: var(--fs-2);
+  min-width: 0;
+}
+
+.dp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dp-title {
+  margin: 0 auto 0 0;
+  font-size: var(--fs-4);
+}
+
+.dp-icon-btn {
+  padding-inline: 8px;
+}
+
+.dp-hint,
+.dp-sub,
+.dp-path {
+  margin: 0;
+  font-size: var(--fs-1);
+  color: var(--gb-ink-sec);
+}
+
+.dp-app {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--gb-border);
+  border-radius: 10px;
+  background: var(--gb-surface);
+  overflow-wrap: anywhere;
+}
+
+.dp-path {
+  display: block;
+  margin-top: 2px;
+}
+
+.dp-warn {
+  margin: 0;
+  color: var(--gb-warning);
+  font-size: var(--fs-2);
+}
+
+.dp-error {
+  margin: 0;
+  color: var(--gb-danger);
+  font-size: var(--fs-2);
+}
+
+.dp-note {
+  margin: 0;
+  font-size: var(--fs-2);
+  color: var(--gb-ink-sec);
+}
+
+.dp-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--gb-border);
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.dp-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.dp-states {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+
+.dp-states dt {
+  font-size: var(--fs-1);
+  color: var(--gb-ink-sec);
+}
+
+.dp-states dd {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0 0;
+  font-weight: 600;
+}
+
+.dp-states dd[data-tone="ok"] {
+  color: var(--gb-success);
+}
+
+.dp-states dd[data-tone="bad"] {
+  color: var(--gb-danger);
+}
+
+.dp-states dd[data-tone="muted"] {
+  color: var(--gb-ink-sec);
+}
+
+.dp-states dd[data-tone="live"] {
+  color: var(--gb-warning);
+}
+
+.dp-item .dp-open {
+  align-self: flex-start;
+  max-width: 100%;
+  text-align: start;
+  white-space: normal;
+}

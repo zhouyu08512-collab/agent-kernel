@@ -1,0 +1,22 @@
+[package]
+name = "studio-release"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "studio-release-exec"
+path = "src/main.rs"
+
+[dependencies]
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+sha2 = "0.11"
+serde_json.workspace = true
+studio-seams = { path = "../seams" }
+
+[dev-dependencies]
+studio-glacier = { path = "../glacier" }
+
+[lints]
+workspace = true

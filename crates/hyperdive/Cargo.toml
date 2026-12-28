@@ -1,0 +1,21 @@
+[package]
+name = "studio-hyperdive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "studio-hyperdive"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+# Audit reserializes telemetry. Preserve the recorded f64 through JSON decoding.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+studio-glacier = { path = "../glacier" }
+studio-seams = { path = "../seams" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time"] }
+
+[lints]
+workspace = true

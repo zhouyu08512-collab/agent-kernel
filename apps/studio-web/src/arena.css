@@ -1,0 +1,164 @@
+.pc-nav-item[aria-current="true"] {
+  background: var(--gb-active);
+  font-weight: 600;
+}
+
+.arena-nav-text {
+  display: grid;
+  min-width: 0;
+}
+
+.arena-nav-text > * {
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.arena-ledger-disclosure {
+  margin-block-start: 10px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--gb-border);
+}
+
+.arena-ledger-disclosure > summary {
+  cursor: pointer;
+  padding: 4px 8px;
+  font-size: var(--fs-2);
+  color: var(--gb-ink-sec);
+}
+
+.arena-ledger-disclosure[open] > summary {
+  margin-block-end: 4px;
+}
+
+.arena-form {
+  display: grid;
+  gap: 8px;
+  max-width: 720px;
+  font-size: var(--fs-3);
+}
+
+.arena-form textarea {
+  resize: vertical;
+}
+
+.arena-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  justify-self: start;
+}
+
+.arena-minutes {
+  max-width: 96px;
+}
+
+.arena-entrant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--gb-border);
+  border-radius: 10px;
+}
+
+.arena-entrant > .select-trigger,
+.arena-entrant > .pc-input {
+  flex: 1 1 150px;
+}
+
+.arena-run-head {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+}
+
+.arena-run-head .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.arena-task {
+  flex: 1;
+  max-height: 6lh;
+  margin: 0;
+  overflow: auto;
+  font-size: var(--fs-4);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.arena-cards,
+.arena-patches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.arena-patches {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+}
+
+.arena-card {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--gb-border);
+  border-radius: 12px;
+  font-size: var(--fs-3);
+}
+
+.arena-card[data-applied="true"] {
+  border-color: var(--gb-success);
+}
+
+.arena-card > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.arena-card h3 {
+  margin: 0;
+  font-size: var(--fs-5);
+}
+
+.arena-facts {
+  min-width: 0;
+}
+
+.arena-facts p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.arena-card > footer {
+  margin: 0;
+}
+
+.arena-patch {
+  min-width: 0;
+}
+
+.arena-patch .diff-code {
+  max-height: 60vh;
+}
+
+.arena-added {
+  color: var(--gb-success-ink);
+}
+
+.arena-removed {
+  color: var(--gb-danger);
+}

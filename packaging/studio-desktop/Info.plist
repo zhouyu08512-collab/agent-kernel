@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>AK Studio Next</string>
+	<key>CFBundleExecutable</key>
+	<string>studio-desktop</string>
+	<key>CFBundleIconFile</key>
+	<string>StudioAK</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.agentkernel.studio.next.desktop</string>
+	<key>CFBundleName</key>
+	<string>AK Studio Next</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.9.0</string>
+	<key>CFBundleVersion</key>
+	<string>0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AK Studio 只在你按下麦克风按钮时使用麦克风，把你说的话转成文字；不会在后台录音。</string>
+</dict>
+</plist>

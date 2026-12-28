@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "default_role": "partner",
+  "builtin_roles": [
+    {
+      "id": "partner",
+      "display_name": "搭档",
+      "kind": "generalist_lead",
+      "can_delegate": true,
+      "can_self_approve": false,
+      "can_override_verifier": false,
+      "allowed_modes": [
+        "RecommendWorkflow",
+        "ConvertToProfessionalSpec",
+        "GuidedClarification",
+        "ExecuteVerbatim"
+      ],
+      "max_delegation_depth": 1
+    },
+    {
+      "id": "researcher",
+      "display_name": "调研官",
+      "kind": "readonly_investigator",
+      "can_delegate": false,
+      "can_self_approve": false,
+      "can_override_verifier": false
+    },
+    {
+      "id": "architect",
+      "display_name": "架构师",
+      "kind": "readonly_architect",
+      "can_delegate": false,
+      "can_self_approve": false,
+      "can_override_verifier": false
+    },
+    {
+      "id": "designer",
+      "display_name": "设计师",
+      "kind": "workspace_writer",
+      "can_delegate": false,
+      "can_self_approve": false,
+      "can_override_verifier": false
+    },
+    {
+      "id": "engineer",
+      "display_name": "工程师",
+      "kind": "workspace_writer",
+      "can_delegate": false,
+      "can_self_approve": false,
+      "can_override_verifier": false
+    },
+    {
+      "id": "critic",
+      "display_name": "验收官",
+      "kind": "blind_verifier",
+      "can_delegate": false,
+      "can_self_approve": false,
+      "can_override_verifier": false
+    }
+  ],
+  "known_tools": [
+    "read_file",
+    "search_workspace",
+    "workspace_write",
+    "git_diff",
+    "git_checkpoint",
+    "git_undo",
+    "pty_exec",
+    "memory_search",
+    "memory_write",
+    "method_pack_search",
+    "review_verify",
+    "browser_inspect"
+  ],
+  "custom_bot_constraints": {
+    "id_regex": "^[a-z0-9_-]{1,64}$",
+    "can_self_approve": false,
+    "can_override_verifier": false,
+    "max_delegation_depth": 1
+  }
+}

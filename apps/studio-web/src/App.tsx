@@ -1,555 +1,541 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChatStage } from "./components/ChatStage";
+import { DiveConsent } from "./DiveConsent";
+import { QuitRequestPrompt } from "./QuitRequestPrompt.tsx";
+import React, { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { Composer, type ReplyCitationDraft } from "./Composer";
+import { parseRule } from "./completion";
+import type { EngineerOutcome, WorkspaceChange } from "./DiffPanel";
 import {
-  AddRepoDialog,
-  BotEditorDialog,
-  CommandPaletteDialog,
-  SideNoteDialog,
-} from "./components/Modals";
-import { RightRail, type RightTab } from "./components/RightRail";
-import {
-  SettingsDialog,
-  type BusyBehaviorPref,
-  type SendKeyPref,
-} from "./components/SettingsDialog";
-import { SharedContextView } from "./components/SharedContextView";
-import { Sidebar, type NavTarget } from "./components/Sidebar";
-import type {
-  A2uiSurfacePayload,
-  ChatMessage,
-  DiffFileEntry,
-  DiscoveredModelGroup,
-  PendingQueueItem,
-  QuotaSnapshot,
-  RoleBot,
-  StudioContextSummary,
-  StudioRunState,
-  WorkspaceFilesPayload,
-} from "./lib/api";
-import { studioApi } from "./lib/api";
-import type { Lang } from "./lib/i18n";
-import {
-  getMetaContent,
-  setColorSchemePref,
-  subscribeColorSchemeSync,
-  type ColorSchemePref,
-} from "./lib/theme";
+  RAIL_LIMITS,
+  type RailPrefs,
+  RailSide,
+  readRailPrefs,
+  resolveRails,
+  storeRailPrefs,
+  useElementWidth,
+  useMediaQuery
+} from "./layout";
+import { LeftRail } from "./LeftRail";
+import { MessageList } from "./MessageList";
+import { installDesktopBridge, type ShellShortcut } from "./desktopBridge";
+import { openChatFind } from "./chatFind";
+import { subscribePreview } from "./previewRequest";
+import { matchShortcut, type ShortcutAction } from "./prefs.ts";
+import { Rail } from "./Rail";
+import { RightRail } from "./RightRail";
+import { useSerenaPlayback } from "./SerenaPlayback";
+import { SettingsDialog } from "./SettingsDialog";
+import { ArenaDialog } from "./ArenaDialog";
+import type { PageId } from "./settingsIndex.ts";
+import { SideNoteDialog } from "./SideNoteDialog";
+import { SplitHandle } from "./SplitHandle";
+import { StageHeader } from "./StageHeader";
+import { CommandPalette } from "./CommandPalette";
+import type { HubPillar, RailTab, StudioView } from "./hub.ts";
+import { ProjectHub } from "./ProjectHub";
+import { groupThreads } from "./railThreads.ts";
+import { AttachmentView, type BotProfile, studioStore } from "./store";
+import { answersTogether, groupModeOf } from "./botModel.ts";
+import { useAutoModel } from "./schedule.ts";
+import type { ModelChoice } from "./scheduleRules.ts";
+import { LiveTurn } from "./SeveralAnswersNote";
+import { useTurnModel, useTurnSettings } from "./turnSettings";
+import { UnresolvedIntents } from "./UnresolvedIntents";
+import { IS_MAC, setPref, usePrefs, useText } from "./usePrefs.ts";
+import type { TurnChannel, VoiceScope } from "./voiceConversation.ts";
+import { useCapsuleLink, useVoiceConversation } from "./VoiceSession";
+import { useReportDraftAttachments } from "./draftAttachments.ts";
 
-const EMPTY_RUN: StudioRunState = {
-  running: false,
-  thread_id: "team",
-  active_bot_id: null,
-  active_bot_name: null,
-  status_line: "",
-  started_at: null,
+const SHELL_ACTIONS: Partial<Record<ShellShortcut, ShortcutAction>> = {
+  settings: "settings",
+  toggle_sidebar: "leftRail",
+  toggle_panel: "rightRail",
+  find: "find"
 };
 
-function readNumberPref(key: string, fallback: number, min: number, max: number): number {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const n = Number(raw);
-    if (Number.isFinite(n)) return Math.max(min, Math.min(max, n));
-  } catch {
-    // ignore storage failures
-  }
-  return fallback;
-}
-
-export function App() {
-  const [lang, setLang] = useState<Lang>("zh");
-  const [advanced, setAdvanced] = useState<boolean>(false);
-  const [schemePref, setSchemePref] = useState<ColorSchemePref>(() => getMetaContent());
-  const [sendKey, setSendKey] = useState<SendKeyPref>(() => {
-    try {
-      return localStorage.getItem("ak-send-key") === "mod-enter" ? "mod-enter" : "enter";
-    } catch {
-      return "enter";
-    }
-  });
-  const [busyBehavior, setBusyBehavior] = useState<BusyBehaviorPref>(() => {
-    try {
-      return localStorage.getItem("ak-busy-behavior") === "steer" ? "steer" : "queue";
-    } catch {
-      return "queue";
-    }
-  });
-
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
-    readNumberPref("ak-sidebar-width", 248, 200, 360),
-  );
-  const [rightWidth, setRightWidth] = useState<number>(() =>
-    readNumberPref("ak-right-width", 420, 280, 720),
-  );
-  const [rightOpen, setRightOpen] = useState<boolean>(true);
-  const [draggingHandle, setDraggingHandle] = useState<"left" | "right" | null>(null);
-  const dragStartRef = useRef<{ x: number; w: number } | null>(null);
-
-  const [activeRepo, setActiveRepo] = useState<string>("");
-  const [projects, setProjects] = useState<string[]>([]);
-  const [bots, setBots] = useState<RoleBot[]>([]);
-  const [snapshots, setSnapshots] = useState<QuotaSnapshot[]>([]);
-  const [models, setModels] = useState<DiscoveredModelGroup[]>([]);
-  const [contextSummary, setContextSummary] = useState<StudioContextSummary | null>(null);
-  const [wsFiles, setWsFiles] = useState<WorkspaceFilesPayload | null>(null);
-  const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
-  const [expandedDiffPath, setExpandedDiffPath] = useState<string | null>(null);
-  const [a2uiSurface, setA2uiSurface] = useState<A2uiSurfacePayload | null>(null);
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-
-  const [nav, setNav] = useState<NavTarget>({ kind: "chat", threadId: "team" });
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [queueItems, setQueueItems] = useState<PendingQueueItem[]>([]);
-  const [runState, setRunState] = useState<StudioRunState>(EMPTY_RUN);
-  const [draftText, setDraftText] = useState("");
-
-  const [rightTab, setRightTab] = useState<RightTab>("preview");
-  const [selectedPreviewFile, setSelectedPreviewFile] = useState<string>("");
-
-  const [addRepoOpen, setAddRepoOpen] = useState(false);
-  const [botModalOpen, setBotModalOpen] = useState(false);
-  const [editingBot, setEditingBot] = useState<RoleBot | null>(null);
-  const [cmdOpen, setCmdOpen] = useState(false);
-  const [sideNoteOpen, setSideNoteOpen] = useState(false);
+export function App(): React.ReactElement {
+  const { t } = useText();
+  const state = useSyncExternalStore(studioStore.subscribe, studioStore.getSnapshot);
+  const settings = useTurnSettings(state.accounts);
+  const { assist } = settings;
+  const chooseModel = useAutoModel(state, settings);
+  const [explicitTarget, setExplicitTarget] = useState("");
+  const owner = state.threads.find((thread) => thread.thread_id === state.activeThreadId)?.active_bot_id;
+  const selectedBot = explicitTarget || owner || "partner";
+  const [draft, setDraft] = useState("");
+  const [replyCitation, setReplyCitation] = useState<ReplyCitationDraft | null>(null);
+  const model = useTurnModel(state, settings, explicitTarget, draft);
+  const [sending, setSending] = useState(false);
+  const serena = useSerenaPlayback(state);
+  const [settingsBot, setSettingsBot] = useState<string | undefined>();
+  const [attachments, setAttachments] = useState<AttachmentView[]>([]);
+  useReportDraftAttachments(attachments.map((a) => a.attachment_id));
+  const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => readRailPrefs());
+  const gridRef = useRef<HTMLDivElement>(null);
+  const gridWidth = useElementWidth(gridRef);
+  const [leftHidden, setLeftHidden] = useState(false);
+  const { rightRail } = usePrefs();
   const [settingsOpen, setSettingsOpen] = useState(false);
-
-  const currentThreadId = nav.kind === "chat" ? nav.threadId : "team";
-
-  const refreshMetadata = useCallback(async () => {
-    try {
-      const [botsData, modelsData, ctxData, filesData, diffData, a2uiData, stateData] =
-        await Promise.all([
-          studioApi.getBots(),
-          studioApi.getModels().catch(() => ({ models: [] as DiscoveredModelGroup[] })),
-          studioApi.getContextSummary(),
-          studioApi.getFiles(),
-          studioApi.getDiff().catch(() => ({ base_ref: "HEAD", read_only: true, files: [] })),
-          studioApi.getA2uiSurface().catch(() => null),
-          studioApi.getState().catch(() => ({ live_state: null })),
-        ]);
-      setActiveRepo(botsData.active_repo);
-      setProjects(botsData.projects);
-      setBots(botsData.bots);
-      setSnapshots(botsData.snapshots);
-      setModels(modelsData.models);
-      setContextSummary(ctxData);
-      setWsFiles(filesData);
-      setDiffFiles(diffData.files);
-      setA2uiSurface(a2uiData);
-      setActiveTaskId(stateData.live_state?.task_id ?? null);
-      if (!selectedPreviewFile && filesData.preview_html_files.length > 0) {
-        setSelectedPreviewFile(filesData.preview_html_files[0]);
-      }
-    } catch {
-      // Transient fetch error while server restarts; SSE & interval retry cleanly
-    }
-  }, [selectedPreviewFile]);
-
-  const refreshThread = useCallback(async () => {
-    try {
-      const [chatData, queueData] = await Promise.all([
-        studioApi.getChat(currentThreadId),
-        studioApi.getQueue(currentThreadId),
-      ]);
-      setMessages(chatData.messages);
-      setRunState(chatData.run_state);
-      setQueueItems(queueData.items);
-    } catch {
-      // ignore transient poll errors
-    }
-  }, [currentThreadId]);
-
-  const refreshAll = useCallback(() => {
-    void refreshMetadata();
-    void refreshThread();
-  }, [refreshMetadata, refreshThread]);
+  const [settingsPage, setSettingsPage] = useState<PageId>("general");
+  const [drawer, setDrawer] = useState<RailSide | null>(null);
+  const rightIsDrawer = useMediaQuery("(max-width: 1100px)");
+  const leftIsDrawer = useMediaQuery("(max-width: 760px)");
+  const leftShown = leftIsDrawer ? drawer === "left" : !leftHidden;
+  const rightShown = rightIsDrawer ? drawer === "right" : rightRail;
+  const docked = { leftDocked: leftShown && !leftIsDrawer, rightDocked: rightShown && !rightIsDrawer };
+  const resolvedRails = resolveRails(railPrefs, gridWidth, docked);
+  const memoryWorkspaceRef = useRef("");
+  const paletteRef = useRef<HTMLDialogElement>(null);
+  const [view, setView] = useState<StudioView>({ kind: "chat" });
+  const [railTab, setRailTab] = useState<RailTab>("preview");
+  const arenaRef = useRef<HTMLDialogElement>(null);
+  const sideNoteDialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource("/api/events/stream");
-      es.addEventListener("snapshot", () => {
-        void refreshThread();
-      });
-      es.addEventListener("delta", () => {
-        void refreshAll();
-      });
-    } catch {
-      // Fallback handled by interval below
-    }
-    const fast = setInterval(() => void refreshThread(), 2000);
-    const slow = setInterval(() => void refreshMetadata(), 7000);
-    return () => {
-      es?.close();
-      clearInterval(fast);
-      clearInterval(slow);
-    };
-  }, [refreshAll, refreshMetadata, refreshThread]);
-
-  useEffect(() => {
-    return subscribeColorSchemeSync(() => setSchemePref(getMetaContent()));
+    void studioStore.bootstrap();
   }, []);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setSideNoteOpen(true);
-        } else {
-          setCmdOpen(true);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    const nextWs = state.activeWorkspaceId;
+    const prevWs = memoryWorkspaceRef.current;
+    if (!nextWs || nextWs === prevWs) return;
+    memoryWorkspaceRef.current = nextWs;
+    if (!prevWs) return;
+    void studioStore.refreshMemory("").catch(() => undefined);
+  }, [state.activeWorkspaceId]);
 
-  // Split-pane drag handling
   useEffect(() => {
-    if (!draggingHandle) {
-      document.documentElement.classList.remove("is-resizing");
-      return;
-    }
-    document.documentElement.classList.add("is-resizing");
-    window.getSelection()?.removeAllRanges();
-    const onMove = (e: PointerEvent) => {
-      const st = dragStartRef.current;
-      if (!st) return;
-      window.getSelection()?.removeAllRanges();
-      const dx = e.clientX - st.x;
-      if (draggingHandle === "left") {
-        const next = Math.max(200, Math.min(360, st.w + dx));
-        setSidebarWidth(next);
-        try {
-          localStorage.setItem("ak-sidebar-width", String(next));
-        } catch {
-          // ignore
-        }
+    if ((drawer === "left" && !leftIsDrawer) || (drawer === "right" && !rightIsDrawer)) setDrawer(null);
+  }, [drawer, leftIsDrawer, rightIsDrawer]);
+
+  const toggleRail = (side: RailSide) => {
+    const isDrawer = side === "left" ? leftIsDrawer : rightIsDrawer;
+    if (isDrawer) setDrawer(drawer === side ? null : side);
+    else if (side === "left") setLeftHidden(!leftHidden);
+    else setPref("rightRail", !rightRail);
+  };
+
+  const onPreviewRequest = useEffectEvent(() => {
+    openRailTab("preview");
+  });
+  useEffect(() => subscribePreview(onPreviewRequest), []);
+
+  const waiting = state.approvals.filter((a) => a.status === "pending").length + state.mcpConfirmations.length;
+  const showChat = () => {
+    setView({ kind: "chat" });
+    if (leftIsDrawer) setDrawer(null);
+  };
+  const openHub = (pillar: HubPillar) => {
+    setView({ kind: "hub", pillar });
+    if (leftIsDrawer) setDrawer(null);
+  };
+  const openSettings = (page: PageId) => {
+    setSettingsPage(page);
+    setSettingsOpen(true);
+  };
+  const openRailTab = (tab: RailTab) => {
+    setRailTab(tab);
+    if (rightIsDrawer) setDrawer("right");
+    else if (!rightRail) setPref("rightRail", true);
+  };
+  useEffect(()=>{
+    const open=()=>openRailTab("desktop");
+    window.addEventListener("dive-open",open);
+    return ()=>window.removeEventListener("dive-open",open);
+  },[rightIsDrawer,rightRail]);
+  const openTeam = () => {
+    showChat();
+    const { team } = groupThreads(state.threads, []);
+    if (team.main) void studioStore.selectThread(team.main.thread_id);
+  };
+  const openBot = (bot: BotProfile) => {
+    if (bot.id === "partner") return openTeam();
+    showChat();
+    const main = groupThreads(state.threads, [bot.id]).bots[bot.id].main;
+    if (main) void studioStore.selectThread(main.thread_id);
+    else void studioStore.createThread(bot.display_name, bot.id);
+  };
+
+  const shortcuts: Record<ShortcutAction, () => void> = {
+    settings: () => setSettingsOpen(!settingsOpen),
+    leftRail: () => toggleRail("left"),
+    rightRail: () => toggleRail("right"),
+    sideNote: () => sideNoteDialogRef.current?.showModal(),
+    find: () => {
+      if (view.kind === "chat") openChatFind();
+    },
+    palette: () => paletteRef.current?.showModal()
+  };
+  const runShortcut = useEffectEvent((action: ShortcutAction) => {
+    const blocked = settingsOpen ? action !== "settings" : document.querySelector("dialog[open]") !== null;
+    if (!blocked) shortcuts[action]();
+  });
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    const action = matchShortcut(e, IS_MAC);
+    if (!action || e.isComposing || e.repeat) return;
+    e.preventDefault();
+    runShortcut(action);
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, []);
+  useEffect(
+    () =>
+      installDesktopBridge(studioStore, {
+        onShortcut: (shell) => {
+          const action = SHELL_ACTIONS[shell];
+          if (action) runShortcut(action);
+        },
+        onFolderAdded: (id) => void studioStore.openAddedFolder(id),
+        onFolderRefused: (reason) => studioStore.reportFolderRefused(reason)
+      }),
+    []
+  );
+
+  const resetRails = () => {
+    const defaults: RailPrefs = { left: RAIL_LIMITS.left.initial, right: RAIL_LIMITS.right.initial, rightRatio: null };
+    storeRailPrefs(defaults);
+    setRailPrefs(defaults);
+  };
+
+  const turnFields = (
+    text: string,
+    channel: TurnChannel,
+    scope?: VoiceScope,
+    attached: string[] = [],
+    chosen?: ModelChoice | null,
+    citation?: ReplyCitationDraft | null
+  ) => ({
+    text,
+    channel,
+    ...model.fields(chosen, scope?.threadId),
+    assist,
+    auto_speak: serena.shouldSpeakForChannel(channel),
+    attachments: attached.length > 0 ? attached : undefined,
+    reply_to_message_id: citation?.reply_to_message_id,
+    question_id: citation?.question_id,
+    quoted_question_snapshot: citation?.quoted_question_snapshot,
+    selected_choice: citation?.selected_choice,
+    workspace_id: scope?.workspaceId,
+    thread_id: scope?.threadId
+  });
+
+  const sendDirect = async (
+    text: string,
+    targetIds: string[],
+    channel: TurnChannel = "text",
+    scope?: VoiceScope,
+    attached?: string[],
+    chosen?: ModelChoice | null,
+    citation?: ReplyCitationDraft | null
+  ): Promise<EngineerOutcome> => {
+    const res = await studioStore.api<{
+      assistant_message?: { receipt_confirmation: string };
+      workspace_change?: WorkspaceChange | null;
+      turn_receipt?: unknown;
+    }>("/api/chat/send", {
+      method: "POST",
+      body: JSON.stringify({ ...turnFields(text, channel, scope, attached, chosen, citation), target_bot_ids: targetIds })
+    });
+    const receipt = res.assistant_message?.receipt_confirmation;
+    return {
+      answered: receipt === "confirmed" || (receipt === "unconfirmed" && Boolean(res.turn_receipt)),
+      change: res.workspace_change ?? null
+    };
+  };
+
+  const dispatchTurn = async (
+    text: string,
+    channel: TurnChannel,
+    heardIn?: VoiceScope,
+    attached?: string[],
+    citation?: ReplyCitationDraft | null
+  ) => {
+    // CONCURRENCY: choosing a model takes a moment; naming the thread now means a message can never end up in another one the user opened meanwhile.
+    const scope = heardIn ?? { workspaceId: state.activeWorkspaceId, threadId: state.activeThreadId };
+    const targetIds = explicitTarget ? [explicitTarget] : [];
+    const activeThread = state.threads.find((t) => t.thread_id === state.activeThreadId);
+    const groupMode = groupModeOf(activeThread);
+    setSending(true);
+    try {
+      // RATIONALE: nobody waits for advice in the middle of a spoken conversation.
+      const { bots, needsModel } = model.answering(text);
+      const chosen = await chooseModel(text, channel === "text", needsModel);
+      if (bots.length > 1 || answersTogether(groupMode)) {
+        await studioStore.sendGroupTurn({
+          ...turnFields(text, channel, scope, attached, chosen, citation),
+          group_mode: groupMode,
+          target_bot_ids: targetIds.length > 0 ? targetIds : undefined
+        });
       } else {
-        const maxRight = Math.max(360, window.innerWidth - sidebarWidth - 360);
-        const next = Math.max(280, Math.min(maxRight, st.w - dx));
-        setRightWidth(next);
-        try {
-          localStorage.setItem("ak-right-width", String(next));
-        } catch {
-          // ignore
-        }
+        await sendDirect(text, targetIds, channel, scope, attached, chosen, citation);
       }
-    };
-    const onUp = () => {
-      document.documentElement.classList.remove("is-resizing");
-      setDraggingHandle(null);
-      dragStartRef.current = null;
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    window.addEventListener("blur", onUp);
-    return () => {
-      document.documentElement.classList.remove("is-resizing");
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      window.removeEventListener("blur", onUp);
-    };
-  }, [draggingHandle, sidebarWidth]);
-
-  const activeBot =
-    nav.kind === "chat" && nav.botId
-      ? bots.find((b) => b.id === nav.botId) ?? null
-      : null;
-
-  const handleSelectNav = (next: NavTarget) => {
-    setNav(next);
-    if (next.kind === "chat") {
-      if (next.botId === "designer") {
-        setRightTab("preview");
-        setRightOpen(true);
-      } else if (next.botId === "engineer" || next.botId === "critic") {
-        setRightTab("diff");
-        setRightOpen(true);
+      if (explicitTarget) {
+        setExplicitTarget("");
       }
+    } finally {
+      setSending(false);
     }
   };
 
-  const handleControlAction = async (action: string) => {
-    if (!activeTaskId) return;
-    await studioApi.sendControl(activeTaskId, action);
-    refreshAll();
+  const sendTyped = async (text: string, attached?: string[], citation?: ReplyCitationDraft | null) => {
+    const rule = parseRule(text);
+    if (!rule) return dispatchTurn(text, "text", undefined, attached, citation);
+    const id = `rule-${Date.now()}`;
+    await studioStore.addMemory(id, id, rule, "user_rule");
   };
+
+  const sendLiveTurn = async (text: string, scope: VoiceScope, channel: TurnChannel) => {
+    if (sending || state.turnBusy) {
+      try {
+        await studioStore.steerActiveTurn({
+          text,
+          bot_id: selectedBot,
+          target_bot_ids: explicitTarget ? [explicitTarget] : [],
+          channel,
+          ...model.fields(),
+          assist,
+          auto_speak: serena.shouldSpeakForChannel(channel)
+        });
+        setExplicitTarget("");
+        return;
+      } catch (err) {
+        if (!(err instanceof Error) || err.message !== "HTTP 409") throw err;
+      }
+    }
+    await dispatchTurn(text, channel, scope);
+  };
+
+  const assign = async (text: string, botId: string) => {
+    const bot = state.roster.find((b) => b.id === botId);
+    if (!bot) return;
+    const threadId = await studioStore.createThread(text.slice(0, 24), botId);
+    showChat();
+    await sendDirect(text, [], "text", { workspaceId: state.activeWorkspaceId, threadId });
+  };
+
+  const keepAsDraft = (text: string) => {
+    setDraft((current) => (current.trim() ? `${current.trimEnd()}\n${text}` : text));
+  };
+
+  useVoiceConversation(state, {
+    send: sendLiveTurn,
+    keepAsDraft,
+    interruptPlayback: serena.interrupt
+  });
+  useCapsuleLink(state);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-app text-ink">
-      <Sidebar
-        width={sidebarWidth}
-        lang={lang}
-        advanced={advanced}
-        activeRepo={activeRepo}
-        projects={projects}
-        bots={bots}
-        runState={runState}
-        contextSummary={contextSummary}
-        nav={nav}
-        onSelectNav={handleSelectNav}
-        onSwitchRepo={async (r) => {
-          await studioApi.switchRepo(r);
-          setSelectedPreviewFile("");
-          refreshAll();
-        }}
-        onOpenAddRepo={() => setAddRepoOpen(true)}
-        onOpenBotModal={(b) => {
-          setEditingBot(b ?? null);
-          setBotModalOpen(true);
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenCommandPalette={() => setCmdOpen(true)}
-      />
+    <div className="app-shell">
+      <a href="#main-stage" className="skip-link visually-hidden">
+        {t("跳至主对话区")}
+      </a>
 
-      {/* Full-viewport drag shield prevents iframes/text from stealing focus or selection */}
-      {draggingHandle !== null && (
-        <div className="fixed inset-0 z-50 cursor-col-resize select-none" />
-      )}
+      <div aria-live="polite" className="visually-hidden">
+        {state.politeAnnouncement}
+      </div>
+      <div role="alert" className="visually-hidden">
+        {state.assertiveAnnouncement}
+      </div>
 
-      {/* Left / Center Resize Splitter */}
       <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize sidebar"
-        data-dragging={draggingHandle === "left"}
-        onMouseDown={(e) => {
-          e.preventDefault();
-          window.getSelection()?.removeAllRanges();
-        }}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          window.getSelection()?.removeAllRanges();
-          try {
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-          } catch {
-            // ignore unsupported pointer capture
-          }
-          dragStartRef.current = { x: e.clientX, w: sidebarWidth };
-          setDraggingHandle("left");
-        }}
-        className="resize-handle"
-      />
-
-      <main className="flex h-full min-w-[360px] flex-1 flex-col overflow-hidden">
-        {nav.kind === "chat" ? (
-          <ChatStage
-            lang={lang}
-            advanced={advanced}
-            threadId={nav.threadId}
-            activeBot={activeBot}
-            bots={bots}
-            messages={messages}
-            queueItems={queueItems}
-            runState={runState}
-            a2uiSurface={a2uiSurface}
-            snapshots={snapshots}
-            models={models}
-            contextSummary={contextSummary}
-            wsFiles={wsFiles}
-            sendKey={sendKey}
-            busyBehavior={busyBehavior}
-            draftText={draftText}
-            rightOpen={rightOpen}
-            onToggleRight={() => setRightOpen((v) => !v)}
-            onDraftChange={setDraftText}
-            onSelectNav={handleSelectNav}
+        ref={gridRef}
+        className="workspace-grid"
+        data-left={leftShown}
+        data-right={rightShown}
+        style={
+          {
+            "--rail-left": `${resolvedRails.left}px`,
+            "--rail-right": `${resolvedRails.right}px`
+          } as React.CSSProperties
+        }
+      >
+        <Rail side="left" drawer={leftIsDrawer} shown={leftShown} blocked={drawer === "right"} onClose={() => setDrawer(null)}>
+          <LeftRail
+            state={state}
+            accountSlot={model.shown.accountSlot}
+            view={view}
+            onShowChat={showChat}
+            onOpenHub={openHub}
+            onEditBot={(bot) => {
+              setSettingsBot(bot?.id ?? "new");
+              setSettingsOpen(true);
+            }}
             onOpenSettings={() => setSettingsOpen(true)}
-            onRefreshAll={refreshAll}
-            onOpenPreviewFile={(path) => {
-              setSelectedPreviewFile(path);
-              setRightTab("preview");
-              setRightOpen(true);
-            }}
-            onOpenDiffFile={(path) => {
-              setExpandedDiffPath(path);
-              setRightTab("diff");
-              setRightOpen(true);
-            }}
-            onOpenSideNote={() => setSideNoteOpen(true)}
-            onControlAction={handleControlAction}
+            onOpenHyperdiveSettings={() => openSettings("hyperdive")}
+            onOpenUsage={() => openSettings("usage")}
+            onOpenPalette={() => paletteRef.current?.showModal()}
           />
-        ) : (
-          <SharedContextView
-            lang={lang}
-            pillar={nav.pillar}
-            summary={contextSummary}
-            wsFiles={wsFiles}
-            rightOpen={rightOpen}
-            onToggleRight={() => setRightOpen((v) => !v)}
-            onOpenPreviewFile={(path) => {
-              setSelectedPreviewFile(path);
-              setRightTab("preview");
-              setRightOpen(true);
-            }}
-            onRefreshAll={refreshAll}
+        </Rail>
+        {docked.leftDocked && (
+          <SplitHandle
+            side="left"
+            current={{ left: resolvedRails.left, right: resolvedRails.right }}
+            viewport={gridWidth}
+            docked={docked}
+            maxWidth={resolvedRails.leftMax}
+            onResize={setRailPrefs}
           />
         )}
-      </main>
 
-      {rightOpen && (
-        <>
-          {/* Center / Right Resize Splitter */}
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize workspace rail"
-            data-dragging={draggingHandle === "right"}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              window.getSelection()?.removeAllRanges();
-            }}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              window.getSelection()?.removeAllRanges();
-              try {
-                e.currentTarget.setPointerCapture?.(e.pointerId);
-              } catch {
-                // ignore unsupported pointer capture
-              }
-              dragStartRef.current = { x: e.clientX, w: rightWidth };
-              setDraggingHandle("right");
-            }}
-            className="resize-handle"
+        <main id="main-stage" className="main-stage" tabIndex={-1} inert={drawer !== null}>
+          <StageHeader
+            state={state}
+            leftShown={leftShown}
+            rightShown={rightShown}
+            onToggleLeft={() => toggleRail("left")}
+            onToggleRight={() => toggleRail("right")}
+            view={view}
+            onFind={openChatFind}
+            onSideNote={() => sideNoteDialogRef.current?.showModal()}
+            onOpenArena={() => arenaRef.current?.showModal()}
+            onOpenTasks={() => openSettings("tasks")}
           />
+          <QuitRequestPrompt draft={draft} />
+          <UnresolvedIntents state={state} />
+          {state.pendingDesktopConfirmation &&
+            !state.estopEngaged &&
+            state.pendingDesktopConfirmation.project_id === state.activeWorkspaceId &&
+            state.pendingDesktopConfirmation.thread_id === state.activeThreadId && (
+              <DiveConsent onDismiss={() => void studioStore.cancelDesktopPending()}>
+                <div>
+                  <strong>
+                    {state.pendingDesktopConfirmation.risk === "high_risk"
+                      ? t("高危桌面操作待你点击确认")
+                      : t("桌面操作待你确认")}
+                  </strong>{" "}
+                  <span>
+                    {state.pendingDesktopConfirmation.target_app} — {state.pendingDesktopConfirmation.user_words}
+                  </span>
+                </div>
+                <div className="unresolved-actions">
+                  {state.pendingDesktopConfirmation.options.map((opt) => (
+                    <button
+                      key={opt.choice}
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void studioStore.confirmDesktopPending(opt.choice)}
+                    >
+                      {opt.choice}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void studioStore.cancelDesktopPending()}
+                  >
+                    {t("取消")}
+                  </button>
+                </div>
+              </DiveConsent>
+            )}
+          {view.kind === "hub" && waiting > 0 && (
+            <button type="button" className="hub-waiting" onClick={showChat}>
+              {t("有 {count} 项操作等你批准", { count: waiting })}
+            </button>
+          )}
+          {view.kind === "hub" && <ProjectHub state={state} pillar={view.pillar} onBack={showChat} onAssign={assign} />}
+          <div className="chat-view" hidden={view.kind !== "chat"}>
+          <LiveTurn value={{ state, model }}>
+          <MessageList
+            state={state}
+            model={model}
+            selectedBot={selectedBot}
+            onReplyQuote={(citation) => {
+              setReplyCitation(citation);
+              document.getElementById("prompt-input")?.focus();
+            }}
+            onQuickReplyOption={(text, citation) => {
+              setReplyCitation(null);
+              void sendTyped(text, undefined, citation);
+            }}
+            onOpenAccounts={() => openSettings("accounts")}
+            onQuickConnectLocal={() => studioStore.quickConnectLocalAccounts()}
+          />
+          <Composer
+            onSideNote={() => sideNoteDialogRef.current?.showModal()}
+            onOpenArena={() => arenaRef.current?.showModal()}
+            state={state}
+            model={model}
+            serena={serena}
+            selectedBot={selectedBot}
+            explicitTarget={explicitTarget}
+            setExplicitTarget={setExplicitTarget}
+            draft={draft}
+            setDraft={setDraft}
+            attachments={attachments}
+            setAttachments={setAttachments}
+            replyCitation={replyCitation}
+            onClearReplyCitation={() => setReplyCitation(null)}
+            sending={sending}
+            sendTyped={sendTyped}
+          />
+          </LiveTurn>
+          </div>
+        </main>
 
+        {docked.rightDocked && (
+          <SplitHandle
+            side="right"
+            current={{ left: resolvedRails.left, right: resolvedRails.right }}
+            viewport={gridWidth}
+            docked={docked}
+            maxWidth={resolvedRails.rightMax}
+            onResize={setRailPrefs}
+          />
+        )}
+        <Rail side="right" drawer={rightIsDrawer} shown={rightShown} blocked={drawer === "left"} onClose={() => setDrawer(null)}>
           <RightRail
-            width={rightWidth}
-            isDragging={draggingHandle !== null}
-            lang={lang}
-            activeTab={rightTab}
-            onSelectTab={setRightTab}
-            selectedPreviewFile={selectedPreviewFile}
-            onSelectPreviewFile={setSelectedPreviewFile}
-            wsFiles={wsFiles}
-            diffFiles={diffFiles}
-            expandedDiffPath={expandedDiffPath}
-            onExpandDiffPath={setExpandedDiffPath}
-            onAnnotateLineToComposer={async (annotation, enqueueImmediately) => {
-              if (enqueueImmediately && runState.running) {
-                await studioApi.queueAction({
-                  action: "enqueue",
-                  thread_id: currentThreadId,
-                  text: annotation,
-                });
-                refreshAll();
-              } else {
-                setDraftText((prev) => (prev ? `${prev}\n${annotation}` : annotation));
-                if (nav.kind !== "chat") {
-                  setNav({ kind: "chat", threadId: "team" });
-                }
-              }
-            }}
-            onRefresh={refreshAll}
+            state={state}
+            tab={railTab}
+            onTab={setRailTab}
+            canEditFiles={true}
+            onSendToEngineer={(text) => sendDirect(text, ["engineer"])}
+            onAnnotate={keepAsDraft}
+            onNeedWidth={(wide) =>
+              setRailPrefs((prev) =>
+                wide
+                  ? {
+                      ...prev,
+                      right: Math.min(Math.max(prev.right, 680), resolvedRails.rightMax),
+                      rightRatio: null
+                    }
+                  : readRailPrefs()
+              )
+            }
           />
-        </>
+        </Rail>
+      </div>
+
+      {settingsOpen && (
+        <SettingsDialog
+          state={state}
+          settings={settings}
+          serena={serena}
+          page={settingsPage}
+          botId={settingsBot}
+          onPage={setSettingsPage}
+          onResetRails={resetRails}
+          onClose={() => {
+            setSettingsOpen(false);
+            setSettingsBot(undefined);
+          }}
+        />
       )}
-
-      {/* Native <dialog> Modals */}
-      <SettingsDialog
-        open={settingsOpen}
-        lang={lang}
-        schemePref={schemePref}
-        advanced={advanced}
-        sendKey={sendKey}
-        busyBehavior={busyBehavior}
-        activeRepo={activeRepo}
-        projects={projects}
-        bots={bots}
-        snapshots={snapshots}
-        onClose={() => setSettingsOpen(false)}
-        onChangeLang={setLang}
-        onChangeScheme={(pref) => setSchemePref(setColorSchemePref(pref))}
-        onChangeAdvanced={setAdvanced}
-        onChangeSendKey={(pref) => {
-          setSendKey(pref);
-          try {
-            localStorage.setItem("ak-send-key", pref);
-          } catch {
-            // ignore
-          }
+      <CommandPalette
+        dialogRef={paletteRef}
+        state={state}
+        onOpenTeam={() => openTeam()}
+        onOpenBot={openBot}
+        onOpenThread={(threadId) => {
+          showChat();
+          void studioStore.selectThread(threadId);
         }}
-        onChangeBusyBehavior={(pref) => {
-          setBusyBehavior(pref);
-          try {
-            localStorage.setItem("ak-busy-behavior", pref);
-          } catch {
-            // ignore
-          }
-        }}
-        onSwitchRepo={async (r) => {
-          await studioApi.switchRepo(r);
-          setSelectedPreviewFile("");
-          refreshAll();
-        }}
-        onOpenAddRepo={() => setAddRepoOpen(true)}
-        onEditBot={(b) => {
-          setEditingBot(b);
-          setBotModalOpen(true);
-        }}
-        onResetLayout={() => {
-          setSidebarWidth(248);
-          setRightWidth(420);
-          setRightOpen(true);
-          try {
-            localStorage.removeItem("ak-sidebar-width");
-            localStorage.removeItem("ak-right-width");
-          } catch {
-            // ignore
-          }
-        }}
-        onControlAction={handleControlAction}
-        onRefreshAll={refreshAll}
+        onOpenHub={openHub}
+        onOpenSettings={openSettings}
       />
-
-      <AddRepoDialog
-        open={addRepoOpen}
-        lang={lang}
-        onClose={() => setAddRepoOpen(false)}
-        onSwitchRepo={async (r) => {
-          await studioApi.switchRepo(r);
-          setSelectedPreviewFile("");
-          refreshAll();
-        }}
-      />
-
-      <BotEditorDialog
-        open={botModalOpen}
-        lang={lang}
-        editingBot={editingBot}
-        onClose={() => setBotModalOpen(false)}
-        onSaved={refreshMetadata}
-      />
-
-      <CommandPaletteDialog
-        open={cmdOpen}
-        lang={lang}
-        bots={bots}
-        onClose={() => setCmdOpen(false)}
-        onSelectNav={handleSelectNav}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
-
-      <SideNoteDialog
-        open={sideNoteOpen}
-        lang={lang}
-        onClose={() => setSideNoteOpen(false)}
-        onCopyToComposer={(text) => {
-          setDraftText((prev) => (prev ? `${prev}\n${text}` : text));
-          if (nav.kind !== "chat") {
-            setNav({ kind: "chat", threadId: "team" });
-          }
-        }}
-      />
+      <ArenaDialog dialogRef={arenaRef} state={state} />
+      <SideNoteDialog dialogRef={sideNoteDialogRef} settings={model.shown} />
     </div>
   );
 }
-export default App;

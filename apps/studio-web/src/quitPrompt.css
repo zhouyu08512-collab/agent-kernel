@@ -1,0 +1,8 @@
+.quit-prompt p,
+.quit-prompt ul {
+  margin: 0;
+}
+.quit-prompt ul {
+  margin-top: 6px;
+  padding-left: 20px;
+}

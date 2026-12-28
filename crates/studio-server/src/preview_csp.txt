@@ -1,0 +1,1 @@
+default-src __OWN__ data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src __OWN__; form-action __OWN__; object-src 'none'; base-uri __OWN__; frame-src __OWN__; worker-src __OWN__ blob:; frame-ancestors http://127.0.0.1:__CONTROL_PORT__

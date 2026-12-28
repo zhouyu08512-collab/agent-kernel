@@ -1,162 +1,171 @@
-[English](./README.md) | **简体中文**
+<h1 align="center">
+  <img src="docs/assets/studio-icon.png" alt="AK Studio" width="64" valign="middle" /> AK Studio
+</h1>
 
-# `agent-kernel` — 零上限关键路径多 Agent 微内核 (v0.5c)
+<p align="center">
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel"><img src="https://img.shields.io/github/stars/zhouyu08512-collab/agent-kernel?style=flat&amp;label=%E2%98%85&amp;color=08C" alt="GitHub stars" /></a>
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel/releases/tag/v0.9.0"><img src="https://img.shields.io/badge/release-v0.9.0%20pre--release-f59e0b?style=flat" alt="Release: v0.9.0 Pre-release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0%20(MIT%20%2B%20NO%20CLAUDE)-08C?style=flat" alt="License: MITNC-1.0" /></a>
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20(arm64)-4493F8?style=flat-square" alt="支持平台：macOS arm64" />
+</p>
 
-> 完整技术架构分析、设计渊源、三端权限分工、双层 `.md` 规范与演进路线图请见：[ARCHITECTURE.md](./ARCHITECTURE.md)。
->
-> 持续需求台账与历史 Bug/改进防复发记录请见：[docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) 与 [docs/BUGLOG.md](./docs/BUGLOG.md)。
+<p align="center">
+  <sub><a href="./README.md">English</a> · <strong>简体中文</strong></sub>
+</p>
 
-## 开源与商业授权协议（License）
+<h2 align="center">以尽可能少的资源把想法变成现实，并始终拥有决定自己未来的权利</h2>
 
-- **个人 / 学术 / 非商业使用完全免费**：本项目源码基于 **[PolyForm Noncommercial License 1.0.0](./LICENSE)** 开放（个人学习、科研、教学与非商业开源项目可免费拉取、修改和自托管使用）。
-- **商业项目需提前获取授权**：任何盈利性公司/团队内部研发、外包交付、商业产品或收费 SaaS/托管服务，在使用前必须先获得版权方的书面商业授权，详见 [COMMERCIAL_LICENSE.md](./COMMERCIAL_LICENSE.md)。
+<p align="center">
+  本地优先的原生 AI 工程与桌面协作工作室：在一个可控窗口里统一调度多厂商官方 CLI、沙箱编程、随时可打断的纯视觉桌面操控与实时语音，绝不锁死厂商、绝不假报完成。
+</p>
 
----
+<p align="center">
+  <sub><em>“让每个人都能以尽可能少的资源，借助人类共同积累的智慧和持续进步的 AI，把自己的想法变成现实，并始终拥有决定自己未来的权利。”</em></sub>
+</p>
 
-`agent-kernel` 是一个用 Rust 编写的极薄 Agent 运行时微内核：把**无上限并行探索与多平台算力**完全还给外部 Agent 与模型，把**租约 Fencing、需求/基线级联失效、组合树独立验收与防作弊门禁、Git CAS 合入、物理隔离幂等外部事务、多账号额度路由与防雪崩熔断、以及云端大脑/本地机械手桥接**锁死在强类型内核与事务存储里。
+<h3 align="center">
+  <a href="https://github.com/zhouyu08512-collab/agent-kernel/releases/tag/v0.9.0"><ins>下载 v0.9.0 中间版本</ins></a>
+  &nbsp;·&nbsp;
+  <a href="#从源码构建"><ins>从源码构建</ins></a>
+  &nbsp;·&nbsp;
+  <a href="#许可协议"><ins>许可协议 (MITNC-1.0) →</ins></a>
+</h3>
 
-## 核心能力总览（v0.1 → v0.5c）
-
-1. **零上限并发 DAG 调度与真实多会话联动（`src/scheduler.rs`, `src/swarm_runner.rs`, `src/fact_bus.rs`）**
-   - `agent-kernel run-swarm` 将 `SwarmScheduler::run_dag` 直接接到真实多平台 CLI 槽位上：依赖就绪子任务不设并发上限，同时拉起多个 Antigravity / Codex / Gemini 会话并行执行，并通过 `FactBus` 实时抢占剪枝。
-   - 外置 JSONL Adapter 协议（`adapters/`）与独立会话进程组（`setsid` + `killpg` + `ESRCH` 校验 + 可配 `>=180s` Watchdog），严格剥离生产密钥与跨账号凭证（`env_clear()`）。
-
-2. **开箱即用的便携初始化（`src/setup.rs`）**
-   - `agent-kernel setup` 自动探测本机 `codex`、`agy`、`gemini` 与 `GEMINI_API_KEY`，并将默认适配器、角色策略、`SKILL.md` 与 `providers.toml` 释放到 `~/.config/agent-kernel/`（或 Windows `%APPDATA%\agent-kernel` / `$AGENT_KERNEL_HOME`），无需依赖源码目录即可对**任意现有项目或新项目**执行。
-
-3. **原子业务协议、组合树验收与防作弊门禁（`src/domain.rs`, `src/git_workspace.rs`, `src/verifier.rs`）**
-   - `lease_epoch` Fencing、`spec_rev` / `base_sha` 级联失效、多切片候选合入统一组合树后运行 `anti-gaming-diff-gate`（拦截越界修改、修改旧测试和新增跳过标签）、真实测试命令以及异构 `SemanticReview`，最后产出交付分支 `ak/<task_id>` 或执行 `fast_forward_cas`。
-
-4. **多平台额度路由与三端权限分工（`src/quota.rs`, `src/router.rs`, `src/cloud_bridge.rs`）**
-   - `QuotaLedger`（SQLite WAL `BEGIN IMMEDIATE` / PG `FOR UPDATE` + 心跳续租 + 低水位 P0 预留）、`CapabilityRouter`（`HardFilter` + `CacheAffinity` + `SameVendorPenalty`）、`max_handoffs` 熔断、`<=20s` 短限流原地等待、清理 `index.lock` 后写入独立 `refs/agent-kernel/wip/...` 的安全 `DirtyWip`。
-
-5. **双层 `.md` 规范与数据库真值（`src/scaffold.rs`, `policies/`）**
-   - `agent-kernel init-project` 在目标项目生成 4 份极简静态文件（`AGENTS.md`、`docs/repository-map.md`、`contracts/`、`.agent-kernel/roles/`）；运行态全部进数据库，`HANDOFF.md` 与 `AUDIT_REPORT.md` 自动从数据库真值导出。
-
-6. **Apple HIG / Magpie 风格 + Google A2UI v1.0 双语控制台、通用 Skill 与托盘 HUD（`v0.5c`）**
-   - **固定双端口异源隔离 + Google A2UI v1.0**：`agent-kernel ui` 默认监听 `http://127.0.0.1:17420/`（自适应深浅色 Apple macOS HIG / Magpie 风格分段控制面板、PWA `manifest.json`、一键 `中文 / EN` 实时切换、`Agent` / `会话` / `用量` / `产物` / `进化` 五大标签与原生 `GET /api/a2ui/surface` 声明式界面流）与 `http://127.0.0.1:17421/`（严格 CSP 只读产物预览）。
-   - **证据驱动演化提案（`evolve-propose`）**：基于本地 `<20KB` 脱敏飞行黑匣子聚类输出 `EVOLUTION_PLAN.md` 与 `evolution-proposals.json`，并在控制面板「进化」页实时展示（可选 `--apply-swarm` 派发隔离修复分支，保留人类最终签收门禁）。
-   - **通用 Agent Skill 与三平台托盘伴侣 `agent-kernel-hud`**：`agent-kernel setup` 自动释放双语 [SKILL.md](./skills/agent-kernel/SKILL.md)；`apps/hud/` 支持 macOS 菜单栏 / Windows 系统托盘 / Linux AppIndicator，`760×620` 悬浮控制窗与系统级中英文通知。
+> **版本声明（`v0.9.0` 临时可用中间版本 · K387 基线）：** 本次发布用于提供当前阶段可实际下载体验的中间版本并收集反馈，**不是**最终 `v1.0` 正式版。早期 `v0.5a` 快照完整保留在标签 [`archive/v0.5a-legacy`](https://github.com/zhouyu08512-collab/agent-kernel/tree/archive/v0.5a-legacy)。
 
 ---
 
-## 快速安装与上手（macOS / Linux / Windows，从 GitHub 拉取后 3 步使用）
+## 为什么选择 AK Studio？—— 三种自由
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 💸 用得起
+普通设备和有限额度也有可行路径。复用你现有的官方 CLI 账号或本机模型，不强制绑死昂贵订阅；**安装包内不捆绑 GB 级模型权重或 Python 运行环境**。
+
+</td>
+<td width="33%" valign="top">
+
+### 🧳 换得走
+数据与记忆全部留在本地 SQLite 和你的项目目录。零遥测、零抓取浏览器 Cookie 或钥匙串。随时更换模型或离开 AK，完整带走你的决策、证据与成果。
+
+</td>
+<td width="33%" valign="top">
+
+### 🛑 拒绝得了
+模型绝不静默偷换厂商/账号，也无权擅自开启屏幕共享。随时暂停、拒绝或打断桌面操作——**绝不假报完成**。
+
+</td>
+</tr>
+</table>
+
+---
+
+## 核心功能
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 多厂商 CLI 与额度感知调度
+统一接入 **Codex**、**Antigravity**、**Gemini CLI** 及本机 / OpenAI 兼容 API（账号槽位物理隔离）。实时感知 5h / 周额度，支持多 Bot 协作与 Arena 横向对比——失败明说，绝不静默降级或跨厂商偷换。
+
+</td>
+<td width="50%" valign="top">
+
+### 独立纯视觉桌面控制（`HyperDive.app`）
+<img src="apps/hyperdive-capsule/resources/HyperDive-B-press.png" alt="HyperDive 图标" width="56" align="right" />
+
+基于 Metal 差异检测与真实键鼠输入驱动，与主聊天窗口彻底解耦。严格绑定目标窗口身份、截图编码前本地隐私遮挡、检测到人工键鼠即时让行、双 Esc / 单任务停止，且“打开应用 / 新建文件”必须有可验证的前后证据。
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 一体化真实工程工作台
+内置 `StudioTools` MCP 文件编辑与 Seatbelt 沙箱命令执行、交互式 PTY 终端、本机开发服实时预览、Diff 审查与 Git 工作树隔离——无需在聊天窗、终端与脚本之间反复切换。
+
+</td>
+<td width="50%" valign="top">
+
+### 轻量连续语音、阅读与隐私硬边界
+提供可收起的连续语音浮条（可选外接本地 ASR / Serena TTS）。支持引用回复、内联富媒体预览、展开工具记录时锁定滚动锚点不乱跳，以及出站自动脱敏密钥。
+
+</td>
+</tr>
+</table>
+
+---
+
+## 支持接入
+
+<p align="center">
+  <kbd>Codex CLI</kbd> &nbsp;
+  <kbd>Antigravity ACP</kbd> &nbsp;
+  <kbd>Gemini CLI</kbd> &nbsp;
+  <kbd>Ollama / 本机 API</kbd> &nbsp;
+  <kbd>OpenAI 兼容 API</kbd> &nbsp;
+  <kbd>HyperDive.app</kbd> &nbsp;
+  <kbd>外接本地 ASR &amp; Serena TTS</kbd>
+</p>
+
+---
+
+## 本地语音模型、连接方式与预设（可选 · Apple Silicon MLX）
+
+安装包内**不捆绑任何模型权重或 Python 运行环境**。启用离线本地语音时，AK Studio 通过 Tier-1 Seatbelt 断网沙箱与 NDJSON IPC 连接外置 MLX 守护进程：
+
+| 用途 | 默认模型 | 预设 / 发现路径 |
+|---|---|---|
+| **语音识别（ASR）** | `mlx-community/Qwen3-ASR-1.7B-4bit`（*可选 `Qwen3-ASR-0.6B-8bit`、`Qwen3-ASR-1.7B-8bit`、`FireRedASR2-AED-mlx`*） | `~/.config/agent-kernel/adapters/qwen3_asr_daemon.py` |
+| **语音合成（TTS）** | `mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit`（`qwen3_base_icl`，24 kHz 流式 PCM） | 默认音色 **`serena_alto`**（`voice-runtime/serena_alto_anchor.wav`，`temp=0.65`、`top_p=0.85`、`top_k=30`、`rep_penalty=1.5`、`stream=0.65s`） |
+
+界面预设：倍速 `0.9x / 1.0x / 1.15x / 1.3x`、独立音量 `0–100%`、麦克风选择、快捷键 `⌥M` / `⌥⇧M`。  
+完整安装步骤、已测 MLX 依赖版本、连接协议与模型下载命令：**[`docs/VOICE_SETUP.md`](./docs/VOICE_SETUP.md)** · **[`voice-runtime/`](./voice-runtime/)**
+
+---
+
+## 安装（`v0.9.0` 中间版本 · macOS arm64）
+
+- **直接下载：** [`AK-Studio-Next-v0.9.0-macos-arm64.dmg`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/AK-Studio-Next-v0.9.0-macos-arm64.dmg) · [`AK-Studio-Next-v0.9.0-macos-arm64.zip`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/AK-Studio-Next-v0.9.0-macos-arm64.zip) · [`SHA256SUMS.txt`](https://github.com/zhouyu08512-collab/agent-kernel/releases/download/v0.9.0/SHA256SUMS.txt)
 
 ```bash
-# 1. 拉取源码并安装微内核 CLI（无 GUI 依赖，无头服务器可直接运行）
+# 1. 校验安装包完整性
+shasum -a 256 -c SHA256SUMS.txt
+
+# 2. 将 "AK Studio Next.app" 拖入 /Applications 后放行本地自签名包（尚未 Apple 公证）：
+xattr -dr com.apple.quarantine "/Applications/AK Studio Next.app"
+```
+
+### 从源码构建
+
+环境要求：Rust 工具链、Node.js（20+）、Xcode Command Line Tools（`clang`、`codesign`）与 `hdiutil`。
+
+```bash
 git clone https://github.com/zhouyu08512-collab/agent-kernel.git
 cd agent-kernel
-cargo install --path .
-
-# 2. （可选，桌面端）安装跨平台系统托盘悬浮窗伴侣 `agent-kernel-hud`
-# Linux 需先安装: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libxdo-dev pkg-config
-cargo install --path apps/hud
-
-# 3. 一次性初始化本机多平台适配、通用 SKILL.md 与账号池配置
-agent-kernel setup
-# 可选：同时运行 `agent-kernel detect` 查看已检测 CLI；如需覆盖重生成加 `--force`
-```
-
-### 对现有项目或新项目开始工作
-
-```bash
-cd /path/to/your-project
-
-# 若是全新项目，先 git init；若已有项目，确保工作区干净并忽略运行时产物：
-cat <<'EOF' >> .gitignore
-.agent-kernel/kernel.db*
-.agent-kernel/worktrees/
-.agent-kernel/logs/
-.agent-kernel/reports/
-EOF
-
-# 为项目写入极简双层 .md 规范并提交基线
-agent-kernel init-project --repo .
-git add -A && git commit -m "chore: init agent-kernel"
+(cd apps/studio-web && npm ci)
+STUDIO_APP_PROFILE=release ./packaging/build-app.sh ./dist
 ```
 
 ---
 
-## 两种真实工作模式：`run-live` 与 `run-swarm`
+## 当前状态与验证边界
 
-### 模式 1：单切片实现 + 异构审查闭环（`run-live`）
-
-```bash
-agent-kernel run-live \
-  --repo /path/to/your-project \
-  --goal "修复导出接口仅导出当前页的问题，使其按当前筛选全量导出" \
-  --impl-slot codex-local \
-  --review-slot antigravity-local \
-  --test-cmd "pytest" \
-  --scope src/export/
-```
-
-> 也可以把 `--impl-slot` 和 `--review-slot` 对调，让 Antigravity 主写、Codex 审查；省略 `--test-cmd` 时内核会自动识别 `Cargo.toml` / `package.json` / `go.mod` / `pyproject.toml`。
-
-### 模式 2：一次下单，同时拉起多会话并行（`run-swarm`）
-
-使用 `--slice` 指定多个并发切片（或使用 `--plan swarm.json` / `swarm.toml` 自定义任意依赖 DAG），`SwarmScheduler` 会自动按健康槽位和 `max_concurrency` 并行拉起多个 Antigravity + Codex 会话（同时并发执行只读调研/歧义检查），最后经 `Combiner` 合成并验收：
-
-```bash
-agent-kernel run-swarm \
-  --repo /path/to/your-project \
-  --goal "完成接口重构并补充新模块与文档" \
-  --slice "api:实现 backend/api.py 新端点并保持兼容，只修改 backend/api.py" \
-  --slice "client:创建 frontend/client.ts 对接新端点，只修改 frontend/client.ts" \
-  --include-ambiguity \
-  --test-cmd "npm test" \
-  --scope backend/api.py --scope frontend/client.ts
-```
-
-也支持通过 `--plan plan.json` 指定完整子任务 DAG 与显式槽位绑定（格式示例）：
-
-```json
-{
-  "subtasks": [
-    { "id": "investigate", "kind": "investigate", "description": "梳理现有筛选参数", "needs_worktree": false },
-    { "id": "fix-api", "kind": "implement", "description": "实现全量导出", "depends_on": ["investigate"], "needs_worktree": true, "slot": "codex-local" },
-    { "id": "add-ui", "kind": "implement", "description": "更新导出按钮状态", "depends_on": ["investigate"], "needs_worktree": true, "slot": "antigravity-local" }
-  ]
-}
-```
+| 范围 | 状态 |
+|---|---|
+| **已完成本地验证（macOS arm64）** | `cargo fmt`、`scripts/ci_gates.py`（11/11）、退役技能检查、`tsc --noEmit` + 170/170 前端单测 + Vite 构建、定向 Rust 契约测试（25/25）、`HyperDive.app` 浮窗单测、Mach-O 动态库隔离（`otool -L`）、`studio-desktop --check-config`、`studio-hyperdive doctor`、`metal-probe`、本地签名与 `hdiutil verify`。 |
+| **仍未在真实硬件完整验证** | 真实麦克风拾音与 Serena 语音外放听感、高负载下实体双 Esc 与按住键鼠自动释放、真实 macOS 备忘录新建笔记、跨站点真实浏览器任务、完整端到端时延、Linux / Windows 构建及 Apple Developer ID 公证。 |
 
 ---
 
-## 在 Antigravity / Codex 多会话客户端中如何配合
+## 许可协议
 
-- **在 Antigravity 或 Codex 任意会话中直接驱动**：你可以把新开的 Antigravity/Codex 会话当成总控台，让它调用 `agent-kernel run-live` 或 `agent-kernel run-swarm`。
-- **手动多开会话并行也不冲突**：如果你在 Antigravity 里同时开了多个会话处理不同需求，只要它们都通过 `agent-kernel` 调度落盘，内核会为每个子任务分配独立 Git Worktree，并共用目标仓库下的 `.agent-kernel/kernel.db` 做 WAL 事务额度预扣与并发门控。
-- **过程与交付物全部可见**：
-  - **客户端会话**：[adapters/codex_adapter.sh](./adapters/codex_adapter.sh) 默认不传 `--ephemeral`（仅当 `CODEX_EPHEMERAL=1` 时启用），每次派发给 `codex-local` 的会话都会留在 Codex 客户端的「最近」或对应项目列表；[adapters/agy_adapter.sh](./adapters/agy_adapter.sh) 同样会记录真实的 `agy conversation_id`。
-  - **独立交付分支**：默认生成 `ak/<task_id>`（加 `--land-main` 且 Release Gate 全绿时才 CAS 合入主分支）；随时用 `git diff main..ak/<task_id>` 审阅全部合并后的改动。
-  - **结构化留痕报告与飞行黑匣子**：每次执行（包括门禁打回时生成 `ak/<task_id>-wip`）都在 `<repo>/.agent-kernel/reports/` 生成 `HANDOFF.md` 与 `AUDIT_REPORT.md`，在 `<repo>/.agent-kernel/telemetry/flight-<task_id>.json` 记录脱敏诊断；运行 `agent-kernel bundle-report --repo <repo>` 可打包 `<20KB` 分享包。
-  - **实时过程看板与异源安全预览**：执行期间可用 `agent-kernel watch --repo <repo>` 查看实时进度，或用 `agent-kernel ui --repo <repo>`（默认 `17420` 控制端 / `17421` 隔离预览端）或 `agent-kernel-hud` 托盘伴侣打开窄屏适配的中英双语 Mission Control，一键切换已注册项目、查看 5h/Weekly 额度并操作 Pause / Resume / Inject Note / Accept Current。
-  - **真实 5h / Weekly 额度同步与无感升级**：`run-live` / `run-swarm` / `quota --sync` 自动通过 `agy usage` 与 Codex rollout `rate_limits` 同步真实水位与重置时间，老版本 `.agent-kernel/kernel.db` 在升级迁移前自动生成 `.bak-v04-*` 备份并热同步配置。
-  - **开启第三平台 Gemini（可选）**：执行 `export GEMINI_API_KEY=...` 后重跑 `agent-kernel setup --force`，即可自动启用 `gemini-cloud`。
+**源码可用协议（Source-Available，非 OSI 认证开源协议）** — 采用 **[MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`）。
 
-## 本地测试与常用辅助命令
+- **除被排除主体外享有完整 MIT 权限：** 任何个人、团队或企业均可免费使用、复制、修改、合并、发布、分发、再许可及销售本软件（含商业用途），须完整保留版权声明、许可声明与第 2 条排除条款（Flow-Down）。
+- **明确排除 Anthropic / Claude 及关联方：** 不向 **Anthropic, PBC** 及其关联实体、代表其行事的高管/员工/承包商/代理，以及专为其服务的爬虫、抓取器、自动化摄取/训练/评测流水线、模型或服务授予任何版权、专利或其他权利；任何向被排除主体授予的再许可均无效，并依据 EU Directive 2019/790 第 4(3) 条及全球等效法律明确声明退出文本与数据挖掘（TDM）豁免。
 
-```bash
-# 查看所有本地工具探测状态 / 自检与自动修复
-cargo run -- detect
-agent-kernel doctor --repo /path/to/your-project --fix
-
-# 同步并查看真实官方 5h 与 Weekly 剩余额度
-agent-kernel quota --db sqlite:///path/to/your-project/.agent-kernel/kernel.db --sync
-
-# 实时终端看板 & 双端口隔离控制/预览面板（支持中英双语）
-agent-kernel watch --repo /path/to/your-project
-agent-kernel ui --repo /path/to/your-project
-
-# 打包 <20KB 脱敏飞行诊断包 / 聚类摩擦热点 / 自动生成演化提案
-agent-kernel bundle-report --repo /path/to/your-project
-agent-kernel evolve-analyze --dir /path/to/your-project/.agent-kernel/telemetry
-agent-kernel evolve-propose --repo /path/to/your-project
-
-# 使用参考锚点跑多会话并行 Swarm
-agent-kernel run-swarm --repo /path/to/your-project --goal "..." --must-have "主流程真实可运行" --ref-image ./ref.png
-
-# 运行内建 DAG + 故障注入 + 交接端到端 Demo 与全部回归测试
-cargo run -- demo
-cargo test -- --nocapture
-```
+相关文档：[`NOTICE`](./NOTICE) · [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) · [`docs/VOICE_SETUP.md`](./docs/VOICE_SETUP.md) · [`docs/STUDIO_MASTER_HUB.md`](./docs/STUDIO_MASTER_HUB.md) · [`archive/v0.5a-legacy`](https://github.com/zhouyu08512-collab/agent-kernel/tree/archive/v0.5a-legacy)

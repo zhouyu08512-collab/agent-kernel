@@ -1,0 +1,14 @@
+[package]
+name = "studio-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+studio-glacier = { path = "../glacier" }
+studio-seams = { path = "../seams" }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "studio-workbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+png.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+studio-glacier = { path = "../glacier" }
+studio-seams = { path = "../seams" }
+
+[lints]
+workspace = true

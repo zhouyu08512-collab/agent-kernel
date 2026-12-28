@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "file": "coordinator-handoff.md",
+      "skill_id": "coordinator-handoff"
+    }
+  ]
+}

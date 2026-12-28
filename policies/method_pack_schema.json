@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://studio-next.local/schemas/method_pack_v1.json",
+  "title": "ADR-024 Verified Human Method Pack Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "domain",
+    "version",
+    "license",
+    "provenance",
+    "applicability_conditions",
+    "terminology_map",
+    "decisive_questions",
+    "workflow_steps",
+    "pitfalls_counterexamples",
+    "verification_checks",
+    "requires_user_approval_before_side_effect"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "license": {
+      "type": "string",
+      "enum": ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "CC-BY-4.0", "ISC"]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_name", "url_or_ref", "verified_at"],
+      "properties": {
+        "source_name": { "type": "string", "minLength": 1 },
+        "url_or_ref": { "type": "string", "minLength": 1 },
+        "verified_at": { "type": "string", "format": "date" }
+      }
+    },
+    "applicability_conditions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "terminology_map": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["layperson_phrase", "domain_term", "plain_explanation"],
+        "properties": {
+          "layperson_phrase": { "type": "string", "minLength": 1 },
+          "domain_term": { "type": "string", "minLength": 1 },
+          "plain_explanation": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "decisive_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question", "impact", "default_if_skipped"],
+        "properties": {
+          "question": { "type": "string", "minLength": 1 },
+          "impact": { "type": "string", "minLength": 1 },
+          "default_if_skipped": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "workflow_steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "pitfalls_counterexamples": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "verification_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "requires_user_approval_before_side_effect": {
+      "type": "boolean",
+      "const": true
+    }
+  }
+}

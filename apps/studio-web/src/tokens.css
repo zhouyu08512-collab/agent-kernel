@@ -1,0 +1,178 @@
+:root {
+  --gb-sidebar-light: #f9f9fa;
+  --gb-sidebar-dark: #09090b;
+  --gb-canvas-light: #ffffff;
+  --gb-canvas-dark: #000000;
+  --gb-surface-light: #f4f4f5;
+  --gb-surface-dark: #111113;
+  --gb-hover-light: #f1f1f3;
+  --gb-hover-dark: #18181b;
+  --gb-active-light: #e8e8ec;
+  --gb-active-dark: #27272a;
+  --gb-border-light: #e4e4e7;
+  --gb-border-dark: #27272a;
+  --gb-border-strong-light: #d4d4d8;
+  --gb-border-strong-dark: #3f3f46;
+  --gb-ink-light: #09090b;
+  --gb-ink-dark: #fafafa;
+  --gb-ink-sec-light: #52525b;
+  --gb-ink-sec-dark: #a1a1aa;
+  --gb-ink-ter-light: #8e8e98;
+  --gb-ink-ter-dark: #71717a;
+  --gb-cta-bg-light: #09090b;
+  --gb-cta-bg-dark: #fafafa;
+  --gb-cta-ink-light: #ffffff;
+  --gb-cta-ink-dark: #09090b;
+  --gb-success-light: #16a34a;
+  --gb-success-dark: #22c55e;
+  --gb-warning-light: #d97706;
+  --gb-warning-dark: #f59e0b;
+  --gb-danger-light: #dc2626;
+  --gb-danger-dark: #ef4444;
+
+  --gb-sidebar: var(--gb-sidebar-light);
+  --gb-canvas: var(--gb-canvas-light);
+  --gb-surface: var(--gb-surface-light);
+  --gb-hover: var(--gb-hover-light);
+  --gb-active: var(--gb-active-light);
+  --gb-border: var(--gb-border-light);
+  --gb-border-strong: var(--gb-border-strong-light);
+  --gb-ink: var(--gb-ink-light);
+  --gb-ink-sec: var(--gb-ink-sec-light);
+  --gb-ink-ter: var(--gb-ink-ter-light);
+  --gb-cta-bg: var(--gb-cta-bg-light);
+  --gb-cta-ink: var(--gb-cta-ink-light);
+  --gb-success: var(--gb-success-light);
+  --gb-warning: var(--gb-warning-light);
+  --gb-danger: var(--gb-danger-light);
+
+  @media (prefers-color-scheme: dark) {
+    --gb-sidebar: var(--gb-sidebar-dark);
+    --gb-canvas: var(--gb-canvas-dark);
+    --gb-surface: var(--gb-surface-dark);
+    --gb-hover: var(--gb-hover-dark);
+    --gb-active: var(--gb-active-dark);
+    --gb-border: var(--gb-border-dark);
+    --gb-border-strong: var(--gb-border-strong-dark);
+    --gb-ink: var(--gb-ink-dark);
+    --gb-ink-sec: var(--gb-ink-sec-dark);
+    --gb-ink-ter: var(--gb-ink-ter-dark);
+    --gb-cta-bg: var(--gb-cta-bg-dark);
+    --gb-cta-ink: var(--gb-cta-ink-dark);
+    --gb-success: var(--gb-success-dark);
+    --gb-warning: var(--gb-warning-dark);
+    --gb-danger: var(--gb-danger-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --gb-sidebar: light-dark(var(--gb-sidebar-light), var(--gb-sidebar-dark));
+    --gb-canvas: light-dark(var(--gb-canvas-light), var(--gb-canvas-dark));
+    --gb-surface: light-dark(var(--gb-surface-light), var(--gb-surface-dark));
+    --gb-hover: light-dark(var(--gb-hover-light), var(--gb-hover-dark));
+    --gb-active: light-dark(var(--gb-active-light), var(--gb-active-dark));
+    --gb-border: light-dark(var(--gb-border-light), var(--gb-border-dark));
+    --gb-border-strong: light-dark(var(--gb-border-strong-light), var(--gb-border-strong-dark));
+    --gb-ink: light-dark(var(--gb-ink-light), var(--gb-ink-dark));
+    --gb-ink-sec: light-dark(var(--gb-ink-sec-light), var(--gb-ink-sec-dark));
+    --gb-ink-ter: light-dark(var(--gb-ink-ter-light), var(--gb-ink-ter-dark));
+    --gb-cta-bg: light-dark(var(--gb-cta-bg-light), var(--gb-cta-bg-dark));
+    --gb-cta-ink: light-dark(var(--gb-cta-ink-light), var(--gb-cta-ink-dark));
+    --gb-success: light-dark(var(--gb-success-light), var(--gb-success-dark));
+    --gb-warning: light-dark(var(--gb-warning-light), var(--gb-warning-dark));
+    --gb-danger: light-dark(var(--gb-danger-light), var(--gb-danger-dark));
+  }
+
+  --gb-success-ink: color-mix(in srgb, var(--gb-success) 68%, var(--gb-ink));
+  --gb-warning-ink: color-mix(in srgb, var(--gb-warning) 68%, var(--gb-ink));
+  --gb-danger-ink: color-mix(in srgb, var(--gb-danger) 68%, var(--gb-ink));
+
+  --ui-font-size: 13;
+  --fs-1: calc(11px * var(--ui-font-size) / 13);
+  --fs-2: calc(12px * var(--ui-font-size) / 13);
+  --fs-3: calc(13px * var(--ui-font-size) / 13);
+  --fs-4: calc(14px * var(--ui-font-size) / 13);
+  --fs-5: calc(16px * var(--ui-font-size) / 13);
+  --fs-6: calc(22px * var(--ui-font-size) / 13);
+
+  --fs-content: 14px;
+  --fs-content-head: calc(var(--fs-content) * 8 / 7);
+  --fs-content-small: calc(var(--fs-content) * 13 / 14);
+  --fs-code: 13px;
+  --fs-diff: max(10px, var(--fs-code) * 11 / 13);
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-content: var(--font-ui);
+
+  color-scheme: light dark;
+  accent-color: var(--gb-ink);
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+}
+
+:root[data-theme-preset="codex-paper"] {
+  --gb-sidebar-light: #ededea;
+  --gb-sidebar-dark: #151514;
+  --gb-canvas-light: #f6f6f4;
+  --gb-canvas-dark: #1c1c1b;
+  --gb-surface-light: #fdfdfc;
+  --gb-surface-dark: #272725;
+  --gb-hover-light: #e8e8e4;
+  --gb-hover-dark: #2d2d2b;
+  --gb-active-light: #dededa;
+  --gb-active-dark: #393936;
+  --gb-border-light: #dcdcd7;
+  --gb-border-dark: #383835;
+  --gb-border-strong-light: #c6c6bf;
+  --gb-border-strong-dark: #52524d;
+  --gb-ink-light: #1f1f1d;
+  --gb-ink-dark: #ececea;
+  --gb-ink-sec-light: #55554f;
+  --gb-ink-sec-dark: #b0b0a9;
+  --gb-ink-ter-light: #85857d;
+  --gb-ink-ter-dark: #85857d;
+  --gb-cta-bg-light: #1f1f1d;
+  --gb-cta-bg-dark: #ececea;
+  --gb-cta-ink-light: #ffffff;
+  --gb-cta-ink-dark: #1c1c1b;
+}
+
+:is(html, i)[data-effort-palette="obsidian-mono"] {
+  --effort-from: light-dark(#0f172a, #64748b);
+  --effort-color: light-dark(#334155, #cbd5e1);
+}
+
+:is(html, i)[data-effort-palette="cosmos-violet"] {
+  --effort-from: light-dark(#3b1a9e, #7c5cf0);
+  --effort-color: light-dark(#7c3aed, #a78bfa);
+}
+
+:is(html, i)[data-effort-palette="solar-amber"] {
+  --effort-from: light-dark(#6b2d0a, #c2650f);
+  --effort-color: light-dark(#b45309, #fbbf24);
+}
+
+:root[data-ui-font="inter"] {
+  --font-ui: "Inter", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+:root[data-ui-font="mono"] {
+  --font-ui: "SF Mono", ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace;
+}
+
+:root[data-content-font="sans"] {
+  --font-content: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+:root[data-content-font="mono"] {
+  --font-content: "SF Mono", ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace;
+}
+
+:root[data-font-weight="medium"] body {
+  font-weight: 500;
+}

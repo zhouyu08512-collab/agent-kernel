@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>AK Studio · 本地操作回放</title>
+<style>
+:root{color-scheme:light dark;--line:#8793a83d;--ink:#24334c;--bg:#f3f6fa;--card:#fff;--muted:#596a82;--accent:#146254;--bad:#b23924}
+@media(prefers-color-scheme:dark){:root{--ink:#edeff6;--bg:#15181d;--card:#202731;--muted:#abb8ca;--accent:#71ddc4;--bad:#ff9682}}
+*{box-sizing:border-box}body{margin:0 auto;padding:34px 18px;max-width:950px;color:var(--ink);background:var(--bg);font:15px/1.65 -apple-system,BlinkMacSystemFont,sans-serif}header{font-size:13px;font-weight:600;color:var(--accent);letter-spacing:1px}h1{font-size:26px;margin:7px 0}p{margin:6px 0 16px;color:var(--muted)}article,main{background:var(--card);border:1px solid var(--line);border-radius:15px;overflow:hidden}article{padding:18px;margin-bottom:20px}nav{display:flex;align-items:center;gap:10px}button{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);padding:6px 11px;border-radius:9px;cursor:pointer}input{flex:1;min-width:45px;accent-color:var(--accent)}button:disabled{opacity:.42}main button{display:grid;text-align:left;width:100%;border:0;border-radius:0;grid-template-columns:134px 152px minmax(0,1fr);overflow-wrap:anywhere;align-items:start;border-bottom:1px solid var(--line);padding:13px 18px}time{font-variant-numeric:tabular-nums;color:var(--muted)}main button[aria-current=true]{background:#5ab7c91c;box-shadow:inset 4px 0 var(--accent)}.bad{color:var(--bad)}strong{font-size:17px}#detail{min-height:3em;margin:8px 0 16px;overflow-wrap:anywhere}small{color:var(--muted)}@media(max-width:640px){main button{grid-template-columns:115px auto}main span{grid-column:1/-1}h1{font-size:22px}}
+</style>
+<header>AK STUDIO　/　仅本机</header>
+<h1>操作回放</h1>
+<p id="summary"></p>
+<article><strong id="step"></strong><div id="detail"></div>
+<nav><button id="prev">上一步</button><input type="range" aria-label="回放进度" id="range" min="0" value="0"><button id="next">下一步</button></nav></article>
+<main id="rows"></main>
+<p>仅回看事件顺序和计时。不会操作桌面、重新提交任务或访问网络。显示最近的有限记录，停用、崩溃或队列满可能造成缺口。界面标签、输入内容、按键值、音频和画面均不写入本文件。</p>
+<script type="application/json" id="events">/*OPERATIONS*/</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id),events=JSON.parse(el("events").textContent);
+const names={session:"服务启动",context:"模型会话",prompt:"上下文",ui:"界面操作",api:"本机请求",desktop_entry:"进入目标应用",entry_verified:"核对入口窗口",completion_replan:"重新核对完成条件",stream_started:"开始观察",planner_connected:"模型已连接",privacy_wait:"隐私核验等待",privacy_resumed:"核验恢复",privacy_scan_summary:"控件核验",window_rebound:"切换窗口",navigation_replan:"重复操作重看",viewport_reobserve:"翻页重看",decision:"模型决策",dispatched:"已派发",checked:"效果核查",user_yield:"用户接管",user_return:"归还控制",end:"任务终止",completed:"观察到结果",hyperdive:"桌面任务结果",expired:"动作已过期",plan_discarded:"丢弃旧计划",interrupted:"中断",details_unavailable:"详细记录不可用",voice:"语音计时",probe:"只读复查"};
+const terms={
+ type_text_action_must_have_non_empty_text:"空文字输入被拦截",
+ desktop_start_requires_studio_foreground:"启动时 Studio 不在前台",
+ desktop_entry_uncertain:"目标应用不明确",
+ desktop_entry_requires_single_open_app:"未选出唯一起始应用",
+ app_switch_interrupted:"应用切换中断",
+ desktop_resume_target_changed:"续接时目标窗口发生变化",
+ desktop_target_not_front:"目标窗口不在前台或无法核实",
+ desktop_app_identity_unknown:"无法核实应用身份",
+ creation_not_verified:"画面未能证明确实新建",
+ foreground_verified:"前台核验记录",
+ foreground_unverified:"前台核验不完整",
+ no_verified_operation_evidence:"缺少已核实的操作证据",
+ foreground_reuse:"沿用前台窗口",dock_click:"点击程序坞",spotlight_keyboard:"聚焦搜索",completion_unverified:"未确认完成",
+ desktop:"桌面任务",studio:"工作台",chat:"会话",settings:"设置",composer:"输入区",sidebar:"侧栏",inspector:"检查器",voice:"语音",click:"点击",change:"更改",toggle:"开关",opened:"打开",dive_start:"开始桌面任务",dive_goal:"桌面目标",dive_stop:"停止桌面任务",dive_check:"检查配置",button:"按钮",fault:"界面异常",ax_timeout:"系统超时",ax_scan_failed:"无法确认安全遮挡",stop:"主动停止",no_progress:"画面无进展",subrole:"控件子类别",transcribing:"收句后开始识别",recognized:"识别结束",first_sentence:"收到首句",first_audio:"已安排首段音频播放",first_delta:"适配器返回首段文字",submitted:"提交语音文本",model_call:"开始调用适配器",speech_end:"检测到收句",app_controlled:"桌面控制",type_text:"输入文字",scroll:"滚动"};
+const word=x=>terms[x]||x;
+const show=(e)=>{
+ const d=e.data||{};
+ if(e.kind==="context") return [d.stage==="before"?"请求前":"收到回执",d.isolated?"隔离会话":d.resume_requested?"请求续接":"无可续接记录",d.new_adapter?"新建适配器":"沿用适配器",d.same_thread==null?"":d.same_thread?"回执与原会话一致":"回执更换了会话"].filter(Boolean).join(" · ");
+ if(e.kind==="prompt") return [d.isolated_history_count!=null?"隔离模式带入 "+d.isolated_history_count+" 条用户消息":"普通会话",d.checkpoint?"带有交接摘要":"未附交接摘要"].join(" · ");
+ if(e.kind==="probe") return d.note;
+ if(e.kind==="ui")return [word(d.area),word(d.gesture),word(d.control),d.ordinal?"第 "+d.ordinal+" 个控件":"",d.interaction?"· "+d.interaction:""].filter(Boolean).join("  ");
+ if(e.kind==="api")return d.method+" "+d.route+" · HTTP "+d.status+" · "+d.elapsed_ms+" ms"+(d.interaction?" · "+d.interaction:"");
+ if(e.kind==="desktop_entry")return word(d.input)||"进入目标应用";
+ if(e.kind==="entry_verified")return "已记录窗口证据，结果见任务回执";
+ if(e.kind==="completion_replan")return [d.round!=null?"第 "+d.round+" 轮":"",d.attempt!=null?"第 "+d.attempt+" 次":"",word(d.cause)].filter(Boolean).join(" · ")||"重新观察";
+ if(e.kind==="hyperdive")return [d.badge?"#"+d.badge:"",d.foreground_verified===true&&d.completed===true?"已核对目标窗口在前台":d.completed?"任务完成":"未确认完成",word(d.reason),d.frames+" 帧",d.sent+" 步派发",d.verified+" 步核实",d.build?"K"+d.build:"",d.context_used===true?"已续接上次摘要":d.context_used===false?"未带上次摘要":""].filter(Boolean).join(" · ");
+ if(e.kind==="privacy_scan_summary")return d.scans.map(s=>word(s.stage)+" "+s.code+" · "+s.visited+" 个控件 · 遮挡分组 "+s.covered_groups+" · "+s.elapsed_ms+" ms").join(" / ");
+ if(e.kind==="voice")return "第 "+d.attempt+" 次 · "+word(d.stage)+(d.elapsed_ms!=null?" · "+d.elapsed_ms+" ms":"");
+ return Object.entries(d).filter(x=>x[1]!=null).map(([k,v])=>k+" "+word(v)).join(" · ")||"—";
+};
+const last=[...events].reverse().find(e=>e.kind==="hyperdive");
+el("summary").textContent=(events.length?new Date(events[0].at).toLocaleDateString()+" · ":"")+events.length+" 条记录"+(last?" · "+show(last):"");
+const rows=events.map((e,i)=>{
+ const b=document.createElement("button");
+ const time=new Date(e.at);
+ const t=document.createElement("time");t.textContent=time.toLocaleTimeString("zh-CN",{hour12:false})+"."+String(time.getMilliseconds()).padStart(3,"0");
+ const l=document.createElement("b");l.textContent=names[e.kind]||e.kind;
+ const s=document.createElement("span");s.textContent=show(e);
+ if(e.data?.completed===false||e.data?.status>=400||e.data?.reason&&!["done_with_observation","foreground_verified"].includes(e.data.reason))b.className="bad";
+ b.append(t,l,s);b.onclick=()=>select(i);el("rows").append(b);return b;
+});
+let index=0;
+function select(i){
+ if(!events.length){el("detail").textContent="当前没有可回放的操作。";return;}
+ rows[index].removeAttribute("aria-current");index=Math.max(0,Math.min(events.length-1,i));rows[index].setAttribute("aria-current","true");
+ const e=events[index];el("range").value=index;
+ el("step").textContent=(index+1)+" / "+events.length+"　"+(names[e.kind]||e.kind)+"　+"+((e.at-events[0].at)/1000).toFixed(3)+" 秒";
+ el("detail").textContent=show(e);
+ el("prev").disabled=!index;el("next").disabled=index===events.length-1;
+}
+el("range").max=Math.max(0,events.length-1);el("range").oninput=e=>select(+e.target.value);
+el("prev").onclick=()=>select(index-1);el("next").onclick=()=>select(index+1);select(events.length-1);
+</script>
+</html>
